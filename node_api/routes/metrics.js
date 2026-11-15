@@ -3,10 +3,11 @@ const router       = express.Router();
 const { logAction } = require('../utils/log.js');
 const { insertAndGetId } = require('../utils/db.js');
 const authMiddleware = require('../middleware/authMiddleware');
+const adminMiddleware = require('../middleware/adminMiddleware');
 const writeProtection = require('../middleware/writeProtection');
 const { isValidOrganizationType } = require('../utils/organizationType');
 
-router.post('/', authMiddleware, writeProtection, async (req, res) => {
+router.post('/', adminMiddleware, writeProtection, async (req, res) => {
   try {
     const { prize, score } = req.body;
 
@@ -92,7 +93,7 @@ router.put('/edit', authMiddleware, writeProtection, async (req, res) => {
   }
 });
 
-router.put('/:id', authMiddleware, writeProtection, async (req, res) => {
+router.put('/:id', adminMiddleware, writeProtection, async (req, res) => {
   try {
     const id = parseInt(req.params.id, 10);
     if (!Number.isFinite(id) || id <= 0) {
@@ -126,7 +127,7 @@ router.put('/:id', authMiddleware, writeProtection, async (req, res) => {
   }
 });
 
-router.delete('/:id', authMiddleware, writeProtection, async (req, res) => {
+router.delete('/:id', adminMiddleware, writeProtection, async (req, res) => {
   try {
     const id = parseInt(req.params.id, 10);
     if (!Number.isFinite(id) || id <= 0) {

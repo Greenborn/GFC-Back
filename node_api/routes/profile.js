@@ -11,6 +11,7 @@ const { logAction } = require('../utils/log.js');
 const { normalizeFilterValue, applyFilterObject } = require('../utils/filters.js');
 const { insertAndGet } = require('../utils/db.js');
 const { escapeLikePattern } = require('../utils/strings.js');
+const { getSafeUserColumns } = require('../utils/safe-user.js');
 const upload = multer({ storage: multer.memoryStorage() });
 
 router.get('/:id', authMiddleware, async (req, res) => {
@@ -50,7 +51,7 @@ router.get('/:id', authMiddleware, async (req, res) => {
     const response = { ...profile };
 
     if (expand.includes('user')) {
-      response.user = await global.knex('user').where({ profile_id: profileId }).first() || null;
+      response.user = await global.knex('user').where({ profile_id: profileId }).select(getSafeUserColumns(currentUser)).first() || null;
     }
 
     await logAction(req, `Consulta de perfil ${profileId}${expand.includes('user') ? ' con user expandido' : ''} - ${currentUser.username}`);
@@ -235,7 +236,9 @@ router.post('/', authMiddleware, upload.single('image_file'), async (req, res) =
 
 router.get('/', authMiddlewareOptional, async (req, res) => {
   try {
-    const expand = req.query.expand ? req.query.expand.split(',').map(s => s.trim()) : [];
+    // V-41: los anónimos nunca reciben expansión de `user`.
+    const expand = (req.query.expand ? req.query.expand.split(',').map(s => s.trim()) : [])
+      .filter(item => req.user || item !== 'user');
     const filterParams = req.query.filter || {};
     const isPublicExecutive = filterParams.executive === 'true' || filterParams.executive === '1';
 
@@ -290,12 +293,17 @@ router.get('/', authMiddlewareOptional, async (req, res) => {
       }
     }
 
+    // V-41: el acceso público a ejecutivos solo expone campos de presentación.
+    if (!req.user) {
+      query.select('name', 'last_name', 'executive_rol', 'img_url');
+    }
+
     const profiles = await query;
     const items = profiles.map(profile => ({ ...profile }));
 
     if (expand.includes('user')) {
       const profileIds = items.map(profile => profile.id);
-      const users = await global.knex('user').whereIn('profile_id', profileIds).select('*');
+      const users = await global.knex('user').whereIn('profile_id', profileIds).select(getSafeUserColumns(req.user));
       const usersByProfileId = new Map(users.map(user => [user.profile_id, user]));
 
       for (const profile of items) {

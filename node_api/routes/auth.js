@@ -13,6 +13,51 @@ const writeProtection = require('../middleware/writeProtection.js')
 const ssoService = require('../sso')
 
 const MAX_SESSIONS = 5
+const MAX_RECOVERY_ATTEMPTS = 5
+
+// El token de recuperación se guarda en password_reset_token (VARCHAR(100)) como "<sha256hex>:<intentos>"
+// para no requerir una columna nueva de contador de intentos.
+function hashRecoveryToken(token) {
+  return crypto.createHash('sha256').update(String(token)).digest('hex');
+}
+
+async function validarCodigoRecuperacion(user, code) {
+  const stored = user.password_reset_token;
+  if (typeof stored !== 'string' || !user.pass_recovery_date) return false;
+
+  const clearToken = () => global.knex('user')
+    .where({ id: user.id })
+    .update({ password_reset_token: null, pass_recovery_date: null });
+
+  const ttl = Number(global.config.verify_code_time) || 180000;
+  const timeDiff = Date.now() - new Date(user.pass_recovery_date).getTime();
+  if (!(timeDiff >= 0 && timeDiff <= ttl)) {
+    await clearToken();
+    return false;
+  }
+
+  const [storedHash, attemptsStr] = stored.split(':');
+  const attempts = Number(attemptsStr) || 0;
+  if (attempts >= MAX_RECOVERY_ATTEMPTS) {
+    await clearToken();
+    return false;
+  }
+
+  const a = Buffer.from(hashRecoveryToken(code), 'hex');
+  const b = Buffer.from(storedHash || '', 'hex');
+  if (a.length === b.length && crypto.timingSafeEqual(a, b)) return true;
+
+  // Intento fallido: incremento atómico (condicionado al valor leído) e invalidación al exceder el límite
+  const nextAttempts = attempts + 1;
+  if (nextAttempts >= MAX_RECOVERY_ATTEMPTS) {
+    await clearToken();
+  } else {
+    await global.knex('user')
+      .where({ id: user.id, password_reset_token: stored })
+      .update({ password_reset_token: `${storedHash}:${nextAttempts}` });
+  }
+  return false;
+}
 
 router.post('/recupera_pass_new_pass', writeProtection, async (req, res) => {
   const email  = req.body?.email
@@ -29,10 +74,7 @@ router.post('/recupera_pass_new_pass', writeProtection, async (req, res) => {
       return res.status(200).json({ r: false });
     }
     
-    const user = await global.knex('user').where({
-      'email': email,
-      'password_reset_token': code
-    }).first();
+    const user = await global.knex('user').where({ 'email': email }).first();
 
     if (!user) {
       return res.status(200).json({ r: false });
@@ -41,8 +83,7 @@ router.post('/recupera_pass_new_pass', writeProtection, async (req, res) => {
         await logAction({ user }, 'recuperar contraseña - usuario inhabilitado', '{"email":"'+email+'"}');
         return res.status(200).json({ r: false });
       }
-      const TIME_DIFF = new Date().getTime() - new Date(user.pass_recovery_date).getTime()
-      if ( TIME_DIFF < 0 && TIME_DIFF > global.config.verify_code_time ) {
+      if (!(await validarCodigoRecuperacion(user, code))) {
         return res.status(200).json({ r: false });
       }
 
@@ -57,7 +98,7 @@ router.post('/recupera_pass_new_pass', writeProtection, async (req, res) => {
           'password_reset_token': null,
           'pass_recovery_date': null
         })
-        .where({'email': email})
+        .where({'id': user.id})
 
       return res.status(200).json({ r: true });
     }
@@ -76,11 +117,7 @@ router.post('/recupera_pass_confirm_code', async (req, res) => {
   }
 
   try {
-    const AHORA = new Date()
-    const user = await global.knex('user').where({
-      'email': email,
-      'password_reset_token': code
-    }).first();
+    const user = await global.knex('user').where({ 'email': email }).first();
 
     if (!user) {
       return res.status(200).json({ r: false });
@@ -89,12 +126,10 @@ router.post('/recupera_pass_confirm_code', async (req, res) => {
         await logAction({ user }, 'confirmar código - usuario inhabilitado', '{"email":"'+email+'"}');
         return res.status(200).json({ r: false });
       }
-      const TIME_DIFF = new Date().getTime() - new Date(user.pass_recovery_date).getTime()
-      if ( TIME_DIFF < 0 && TIME_DIFF > global.config.verify_code_time ) {
+      if (!(await validarCodigoRecuperacion(user, code))) {
         return res.status(200).json({ r: false });
       }
 
-      console.log(user)
       return res.status(200).json({ r: true });
     }
   } catch (error) {
@@ -121,17 +156,17 @@ router.post('/recupera_pass', writeProtection, async (req, res) => {
         await logAction({ user }, 'recuperar contraseña - usuario inhabilitado', '{"email":"'+email+'"}');
         return res.status(200).json({ r: true });
       }
-      const TOKEN_RECUPERA_PASS = crypto.randomBytes(32).toString('hex').slice(0, 6);
+      const TOKEN_RECUPERA_PASS = crypto.randomBytes(32).toString('hex');
       const AHORA = new Date()
 
       let proms_arr = []
       proms_arr.push( logAction({ user }, 'recuperar contraseña', '{"email":"'+email+'"}') )
       proms_arr.push( global.knex('user')
         .update({
-          'password_reset_token': TOKEN_RECUPERA_PASS,
+          'password_reset_token': `${hashRecoveryToken(TOKEN_RECUPERA_PASS)}:0`,
           'pass_recovery_date':  AHORA
         })
-        .where({'email': email})
+        .where({'id': user.id})
       )
       const email_data = {
         html: `
@@ -352,19 +387,26 @@ async function asegurarUsernameUnico(base, excludeUserId = null, knexClient = gl
 }
 
 router.post('/register', writeProtection, async (req, res) => {
-  const { email, username, password, name, last_name, fotoclub_id, sso, unique_id, img_perfil_b64, profile_completed } = req.body;
+  const { email: emailBody, username, password, name, last_name, fotoclub_id, sso, unique_id, img_perfil_b64, profile_completed } = req.body;
   const dni = req.body.dni ? String(req.body.dni).replace(/\D/g, '') : req.body.dni;
 
-  if (!email) {
+  if (!emailBody) {
     return res.status(400).json({ success: false, message: 'Email es requerido' });
   }
 
   try {
+    // La identidad (email) se toma del token SSO, nunca del body
+    let email = emailBody;
     if (sso) {
       const verif = await verificarTokenSSO(req, unique_id);
       if (verif.error) {
         return res.status(401).json({ success: false, message: verif.error });
       }
+      const ssoEmail = verif.user?.email;
+      if (!ssoEmail || String(ssoEmail).toLowerCase() !== String(emailBody).toLowerCase()) {
+        return res.status(403).json({ success: false, message: 'El email no coincide con el de la sesión SSO' });
+      }
+      email = ssoEmail;
     }
 
     const resultado = await global.knex.transaction(async (trx) => {
@@ -372,7 +414,8 @@ router.post('/register', writeProtection, async (req, res) => {
 
       // Si la cuenta ya existe pero no completó el perfil, se actualizan sus datos.
       if (existing) {
-        if (!existing.profile_completed) {
+        // Solo se puede completar una cuenta existente con prueba de propiedad del email (token SSO verificado)
+        if (!existing.profile_completed && sso) {
           const updateData = {
             name,
             last_name: last_name || '',
@@ -504,3 +547,5 @@ router.get('/check-username', async (req, res) => {
 });
 
 module.exports = router;
+module.exports.validarCodigoRecuperacion = validarCodigoRecuperacion;
+module.exports.hashRecoveryToken = hashRecoveryToken;

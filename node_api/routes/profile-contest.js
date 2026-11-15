@@ -5,6 +5,7 @@ const writeProtection = require('../middleware/writeProtection');
 const { logAction } = require('../utils/log.js');
 const { normalizeFilterValue, parseFilterParams, applyFilterObject } = require('../utils/filters.js');
 const { insertAndGetId, insertAndGet } = require('../utils/db.js');
+const { MINIMAL_USER_COLUMNS, getSafeUserColumns } = require('../utils/safe-user.js');
 
 router.get('/', authMiddleware, async (req, res) => {
   try {
@@ -100,12 +101,23 @@ router.get('/', authMiddleware, async (req, res) => {
       const profilesById = new Map(profiles.map(profile => [profile.id, { ...profile }]));
 
       if (profileUserExpand) {
+        // V-49: solo id y username (+ email para admin/delegado).
         const userRows = await global.knex('user')
           .whereIn('profile_id', profileIds)
-          .select('*');
+          .select(getSafeUserColumns(currentUser, MINIMAL_USER_COLUMNS));
         const usersByProfileId = new Map(userRows.map(user => [user.profile_id, user]));
+        let delegateFotoclubId = null;
+        if (isDelegate) {
+          const delegateProfile = await global.knex('profile').where({ id: currentUser.profile_id }).first();
+          delegateFotoclubId = delegateProfile ? delegateProfile.fotoclub_id : null;
+        }
         for (const profile of profilesById.values()) {
-          profile.user = usersByProfileId.get(profile.id) || null;
+          const profileUser = usersByProfileId.get(profile.id);
+          if (profileUser && isDelegate && (!delegateFotoclubId || Number(profile.fotoclub_id) !== Number(delegateFotoclubId))) {
+            // Los concursos juzgados son visibles para todos: el delegado ve el email solo de su fotoclub.
+            delete profileUser.email;
+          }
+          profile.user = profileUser || null;
         }
       }
 
@@ -125,6 +137,21 @@ router.get('/', authMiddleware, async (req, res) => {
           for (const profile of profilesById.values()) {
             profile.fotoclub = null;
           }
+        }
+      }
+
+      // Concursos juzgados visibles para todos: no exponer DNI de otros participantes
+      // (solo admin, el propio perfil o delegado del mismo fotoclub).
+      if (!isAdmin) {
+        let ownFotoclubId = null;
+        if (isDelegate) {
+          const ownProfile = await global.knex('profile').where({ id: currentUser.profile_id }).first();
+          ownFotoclubId = ownProfile ? ownProfile.fotoclub_id : null;
+        }
+        for (const profile of profilesById.values()) {
+          const isOwn = Number(profile.id) === Number(currentUser.profile_id);
+          const sameFotoclub = isDelegate && ownFotoclubId && Number(profile.fotoclub_id) === Number(ownFotoclubId);
+          if (!isOwn && !sameFotoclub) delete profile.dni;
         }
       }
 
@@ -223,7 +250,7 @@ router.post('/', authMiddleware, writeProtection, async (req, res) => {
       const profile = await global.knex('profile').where({ id: item.profile_id }).first();
       if (profile) {
         if (profileUserExpand) {
-          profile.user = await global.knex('user').where({ profile_id: profile.id }).first() || null;
+          profile.user = await global.knex('user').where({ profile_id: profile.id }).select(getSafeUserColumns(currentUser, MINIMAL_USER_COLUMNS)).first() || null;
         }
         if (profileFotoclubExpand && profile.fotoclub_id) {
           profile.fotoclub = await global.knex('fotoclub').where({ id: profile.fotoclub_id }).first() || null;

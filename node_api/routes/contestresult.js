@@ -9,6 +9,7 @@ const { buildPaginationResponse } = require('../utils/pagination.js');
 const { createCache } = require('../utils/cache');
 const { saveImageFromBase64, getMimeType, getThumbnailGuard } = require('../utils/images.js');
 const { generateThumbnails } = require('./images.js');
+const { canJudge } = require('../utils/judging-access');
 
 const contestResultCache = createCache(24 * 60 * 60 * 1000);
 
@@ -16,6 +17,31 @@ function cacheKeyFromQuery(query) {
   const sorted = {};
   Object.keys(query).sort().forEach(k => { sorted[k] = query[k]; });
   return JSON.stringify(sorted);
+}
+
+// V-47: autorización de escritura sobre contest_result: admin o juez del concurso.
+// Devuelve el concurso si se puede continuar; si no, responde y devuelve null.
+// blockWhileJudging: bloquea además si el concurso está en período de juzgamiento.
+async function authorizeResultWrite(req, res, contestId, { blockWhileJudging }) {
+  const contest = await global.knex('contest').where({ id: Number(contestId) }).whereNull('deleted_at').first();
+  if (!contest) {
+    res.status(404).json({ success: false, message: 'Concurso no encontrado' });
+    return null;
+  }
+  const esAdmin = String(req.user.role_id) === '1';
+  if (!esAdmin && !(await canJudge(req, contest.id))) {
+    res.status(403).json({ success: false, message: 'Solo administradores o jueces del concurso pueden modificar resultados' });
+    return null;
+  }
+  if (contest.judged) {
+    res.status(409).json({ success: false, message: 'El concurso ya fue juzgado; no se pueden modificar sus resultados' });
+    return null;
+  }
+  if (blockWhileJudging && contest.is_judging) {
+    res.status(409).json({ success: false, message: 'El concurso está en período de juzgamiento; no se pueden crear ni eliminar resultados' });
+    return null;
+  }
+  return contest;
 }
 
 // GET /contest-result?expand=profile,profile.user,profile.fotoclub,image.profile,image.thumbnail&filter[contest_id]=58&page=1&per-page=20&search=paisaje&sort=title&sort_dir=asc&filter[section_id]=1&filter[section_id]=3&filter[category_id]=2&filter[fotoclub_id]=4&filter[prize]=Oro&filter[author]=García&filter[code]=ABC
@@ -489,15 +515,57 @@ router.post('/contest-result', authMiddleware, writeProtection, async (req, res)
       return res.status(400).json({ success: false, message: 'contest_id, image_id, metric_id y section_id son requeridos' });
     }
 
-    const id = await insertAndGetId(global.knex, 'contest_result', {
-      contest_id: Number(contest_id),
-      image_id: Number(image_id),
-      metric_id: Number(metric_id),
-      section_id: Number(section_id)
-    });
+    const contestIdNum = Number(contest_id);
+    const imageIdNum = Number(image_id);
+    const metricIdNum = Number(metric_id);
+    const sectionIdNum = Number(section_id);
+    if (![contestIdNum, imageIdNum, metricIdNum, sectionIdNum].every(n => Number.isInteger(n) && n > 0)) {
+      return res.status(400).json({ success: false, message: 'contest_id, image_id, metric_id y section_id deben ser enteros positivos' });
+    }
 
-    // ── Generar código de imagen en formato [random4d]_[año]_[id_concurso]_[nombre_seccion]_[id_image] ──
-    await generarCodigoImagen(global.knex, image_id, contest_id, section_id);
+    const contest = await authorizeResultWrite(req, res, contestIdNum, { blockWhileJudging: true });
+    if (!contest) return;
+
+    const image = await global.knex('image').where({ id: imageIdNum }).first();
+    if (!image) {
+      return res.status(400).json({ success: false, message: 'La imagen no existe' });
+    }
+    const inscripto = await global.knex('profile_contest')
+      .where({ contest_id: contestIdNum, profile_id: image.profile_id })
+      .first();
+    if (!inscripto) {
+      return res.status(400).json({ success: false, message: 'La imagen no pertenece a un participante del concurso' });
+    }
+    const metric = await global.knex('metric').where({ id: metricIdNum }).first();
+    if (!metric) {
+      return res.status(400).json({ success: false, message: 'La métrica no existe' });
+    }
+    const sectionOk = await global.knex('contest_section')
+      .where({ contest_id: contestIdNum, section_id: sectionIdNum })
+      .first();
+    if (!sectionOk) {
+      return res.status(400).json({ success: false, message: 'La sección no pertenece al concurso' });
+    }
+    const yaAsociada = await global.knex('contest_result').where({ contest_id: contestIdNum, image_id: imageIdNum }).first();
+    if (yaAsociada) {
+      return res.status(409).json({ success: false, message: 'La imagen ya está asociada al concurso' });
+    }
+    const metricUsada = await global.knex('contest_result').where({ metric_id: metricIdNum }).first();
+    if (metricUsada) {
+      return res.status(409).json({ success: false, message: 'La métrica ya está asociada a otro resultado' });
+    }
+
+    let id;
+    await global.knex.transaction(async (trx) => {
+      id = await insertAndGetId(trx, 'contest_result', {
+        contest_id: contestIdNum,
+        image_id: imageIdNum,
+        metric_id: metricIdNum,
+        section_id: sectionIdNum
+      });
+      // ── Generar código de imagen en formato [random4d]_[año]_[id_concurso]_[nombre_seccion]_[id_image] ──
+      await generarCodigoImagen(trx, imageIdNum, contestIdNum, sectionIdNum);
+    });
 
     const created = await global.knex('contest_result').where({ id }).first();
 
@@ -805,6 +873,10 @@ router.put('/contest-result/:id', authMiddleware, writeProtection, async (req, r
       return res.status(404).json({ success: false, message: 'Resultado de concurso no encontrado' });
     }
 
+    // Admin o juez del concurso; con concurso juzgado se bloquea. Durante el juzgamiento se permite (asentar posición).
+    const contestAuth = await authorizeResultWrite(req, res, contestResult.contest_id, { blockWhileJudging: false });
+    if (!contestAuth) return;
+
     const tieneSectionId = Object.prototype.hasOwnProperty.call(req.body, 'section_id')
       && req.body.section_id !== null && req.body.section_id !== undefined;
     const tienePosition = Object.prototype.hasOwnProperty.call(req.body, 'position')
@@ -820,6 +892,12 @@ router.put('/contest-result/:id', authMiddleware, writeProtection, async (req, r
       const sectionIdNum = Number(req.body.section_id);
       if (!Number.isFinite(sectionIdNum) || sectionIdNum <= 0) {
         return res.status(400).json({ success: false, message: 'section_id inválido' });
+      }
+      const sectionOk = await global.knex('contest_section')
+        .where({ contest_id: contestResult.contest_id, section_id: sectionIdNum })
+        .first();
+      if (!sectionOk) {
+        return res.status(400).json({ success: false, message: 'La sección no pertenece al concurso' });
       }
       updateData.section_id = sectionIdNum;
     }
@@ -877,6 +955,9 @@ router.delete('/contest-result/:id', authMiddleware, writeProtection, async (req
       return res.status(404).json({ success: false, message: 'Resultado de concurso no encontrado' });
     }
 
+    const contestAuth = await authorizeResultWrite(req, res, existing.contest_id, { blockWhileJudging: true });
+    if (!contestAuth) return;
+
     await global.knex('contest_result').where({ id }).del();
 
     contestResultCache.invalidateAll();
@@ -928,3 +1009,4 @@ function invalidateContestResultCache() {
 
 module.exports = router;
 module.exports.invalidateContestResultCache = invalidateContestResultCache;
+module.exports.authorizeResultWrite = authorizeResultWrite;

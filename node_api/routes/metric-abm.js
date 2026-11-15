@@ -1,6 +1,7 @@
 const express = require('express');
 const router = express.Router();
 const authMiddleware = require('../middleware/authMiddleware');
+const adminMiddleware = require('../middleware/adminMiddleware');
 const writeProtection = require('../middleware/writeProtection');
 const { logAction } = require('../utils/log.js');
 const { insertAndGetId } = require('../utils/db.js');
@@ -34,7 +35,7 @@ router.get('/:id', authMiddleware, async (req, res) => {
   }
 });
 
-router.post('/', authMiddleware, writeProtection, async (req, res) => {
+router.post('/', adminMiddleware, writeProtection, async (req, res) => {
   try {
     const { prize, score, organization_type } = req.body;
 
@@ -65,7 +66,7 @@ router.post('/', authMiddleware, writeProtection, async (req, res) => {
   }
 });
 
-router.put('/:id', authMiddleware, writeProtection, async (req, res) => {
+router.put('/:id', adminMiddleware, writeProtection, async (req, res) => {
   try {
     const id = parseInt(req.params.id, 10);
     if (!Number.isFinite(id)) {

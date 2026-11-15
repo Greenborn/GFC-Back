@@ -12,6 +12,27 @@ const { createCache } = require('../utils/cache');
 
 const userCache = createCache();
 
+const SENSITIVE_USER_FIELDS = ['role_id', 'status', 'profile_id'];
+
+// Un admin gestiona a cualquiera. Un delegado solo a concursantes (role_id 3)
+// de su mismo fotoclub. El resto de los roles no gestiona a otros usuarios.
+async function canManageUser(actor, target) {
+  if (String(actor.role_id) === '1') return true;
+  if (String(actor.role_id) !== '2') return false;
+  if (!target || String(target.role_id) !== '3') return false;
+  const actorProfile = await global.knex('profile').where({ id: actor.profile_id }).first();
+  const targetProfile = await global.knex('profile').where({ id: target.profile_id }).first();
+  const fotoclubId = actorProfile ? actorProfile.fotoclub_id : null;
+  return !!fotoclubId && !!targetProfile && Number(targetProfile.fotoclub_id) === Number(fotoclubId);
+}
+
+// Auditoría de acciones sensibles (nunca incluir contraseñas ni hashes).
+function auditSensitive(req, outcome, action, targetUserId, fields, reason) {
+  const meta = { actorId: req.user && req.user.id, actorRoleId: req.user && req.user.role_id, targetUserId, fields };
+  if (reason) meta.reason = reason;
+  return logAction(req, `${action} ${outcome} - usuario ${targetUserId} - ${req.user && req.user.username}`, JSON.stringify(meta));
+}
+
 router.get('/get_all', authMiddleware, async (req, res) => {
     try {
       await logAction(req, 'Consulta de Usuarios - ' + req.user.username);
@@ -258,12 +279,18 @@ router.put('/:id/password', authMiddleware, async (req, res) => {
     const isSelfUpdate = String(currentUser.id) === String(userId);
 
     if (!isAdmin && !isDelegate && !isSelfUpdate) {
+      await auditSensitive(req, 'DENEGADO', 'Cambio de contraseña', userId, ['password'], 'no autorizado');
       return res.status(403).json({ success: false, message: 'Acceso denegado. Solo puede cambiar su propia contraseña.' });
     }
 
     const user = await global.knex('user').where({ id: userId }).first();
     if (!user) {
       return res.status(404).json({ success: false, message: 'Usuario no encontrado' });
+    }
+
+    if (!isAdmin && !isSelfUpdate && !(await canManageUser(currentUser, user))) {
+      await auditSensitive(req, 'DENEGADO', 'Cambio de contraseña', userId, ['password'], 'usuario fuera de alcance');
+      return res.status(403).json({ success: false, message: 'No puede cambiar la contraseña de este usuario' });
     }
 
     if (isSelfUpdate) {
@@ -273,10 +300,12 @@ router.put('/:id/password', authMiddleware, async (req, res) => {
       }
 
       if (typeof user.password_hash !== 'string') {
+        await auditSensitive(req, 'DENEGADO', 'Cambio de contraseña', userId, ['password'], 'contraseña actual incorrecta');
         return res.status(403).json({ success: false, message: 'Contraseña actual incorrecta' });
       }
       const isCurrentPasswordValid = bcrypt.compareSync(actual_password, user.password_hash);
       if (!isCurrentPasswordValid) {
+        await auditSensitive(req, 'DENEGADO', 'Cambio de contraseña', userId, ['password'], 'contraseña actual incorrecta');
         return res.status(403).json({ success: false, message: 'Contraseña actual incorrecta' });
       }
     }
@@ -289,7 +318,7 @@ router.put('/:id/password', authMiddleware, async (req, res) => {
       .update({ password_hash: hashedPassword })
       .where({ id: userId });
 
-    await logAction(req, `Actualización de contraseña de usuario ${userId}`, JSON.stringify({ targetUserId: userId }));
+    await auditSensitive(req, 'EXITOSO', 'Cambio de contraseña', userId, ['password']);
 
     return res.json({ success: true, message: 'Contraseña actualizada correctamente' });
   } catch (error) {
@@ -317,6 +346,25 @@ router.put('/:id', authMiddleware, async (req, res) => {
       return res.status(404).json({ success: false, message: 'Usuario no encontrado' });
     }
 
+    const attemptedSensitive = SENSITIVE_USER_FIELDS.filter(f => Object.prototype.hasOwnProperty.call(payload, f));
+    const denySensitive = async (reason, message) => {
+      if (attemptedSensitive.length > 0) {
+        await auditSensitive(req, 'DENEGADO', 'Modificación de usuario', userId, attemptedSensitive, reason);
+      }
+      return res.status(403).json({ success: false, message });
+    };
+
+    if (!isAdmin) {
+      // Un no-admin nunca edita a un admin; un delegado solo a concursantes de su fotoclub (o a sí mismo en campos no sensibles).
+      const isSelf = String(currentUser.id) === String(userId);
+      if (String(user.role_id) === '1' || (!isSelf && !(await canManageUser(currentUser, user)))) {
+        return denySensitive('usuario fuera de alcance', 'No puede editar este usuario');
+      }
+      if (attemptedSensitive.length > 0) {
+        return denySensitive('campo reservado a admin', `Solo administradores pueden editar '${attemptedSensitive[0]}'`);
+      }
+    }
+
     const forbiddenFields = ['password', 'password_hash', 'password_reset_token', 'access_token', 'sign_up_verif_code', 'sign_up_verif_token', 'created_at', 'updated_at'];
     for (const field of forbiddenFields) {
       if (Object.prototype.hasOwnProperty.call(payload, field)) {
@@ -339,7 +387,7 @@ router.put('/:id', authMiddleware, async (req, res) => {
       }
     }
 
-    const allowedFields = isAdmin || isDelegate
+    const allowedFields = isAdmin
       ? ['username', 'email', 'status', 'role_id', 'profile_id', 'dni', 'is_test_enabled']
       : ['username', 'email', 'dni'];
 
@@ -391,6 +439,10 @@ router.put('/:id', authMiddleware, async (req, res) => {
     const { password_hash, password_reset_token, access_token, updated_at, sign_up_verif_code, sign_up_verif_token, ...safeUser } = updatedUser;
 
     await logAction(req, `Actualización de usuario ${userId}`, JSON.stringify({ targetUserId: userId, updateData }));
+    const changedSensitive = SENSITIVE_USER_FIELDS.filter(f => Object.prototype.hasOwnProperty.call(updateData, f));
+    if (changedSensitive.length > 0) {
+      await auditSensitive(req, 'EXITOSO', 'Modificación de usuario', userId, changedSensitive);
+    }
 
     userCache.invalidateAll();
 
@@ -452,3 +504,4 @@ router.get('/:id', authMiddleware, async (req, res) => {
 });
 
 module.exports = router;
+module.exports.canManageUser = canManageUser;
