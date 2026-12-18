@@ -10,6 +10,7 @@ const { createCache } = require('../utils/cache');
 const { saveImageFromBase64, getMimeType, getThumbnailGuard } = require('../utils/images.js');
 const { generateThumbnails } = require('./images.js');
 const { canJudge } = require('../utils/judging-access');
+const { idsRankeadosConcurso, invalidarTodosLosIndices } = require('../utils/busqueda-concurso');
 
 const contestResultCache = createCache(24 * 60 * 60 * 1000);
 
@@ -112,6 +113,12 @@ router.get('/contest-result', authMiddleware, async (req, res) => {
       if (cached) return res.json(cached);
     }
 
+    // Concurso juzgado con término: la búsqueda de texto se resuelve con el índice en memoria.
+    // Sin término, o concurso no juzgado: se mantiene el LIKE de SQL.
+    const idsBusqueda = (contest.judged && rawSearch) ? await idsRankeadosConcurso(contestId, rawSearch) : null;
+    const searchSql = idsBusqueda ? '' : search;
+    const searchCodeSql = idsBusqueda ? '' : searchCode;
+
     // ── Determine conditional joins needed for filtering/sorting ──
     const needsProfile = !!(search || sort === 'author' || filterAuthor || filterCategoryIds.length > 0 || filterFotoclubIds.length > 0);
     const needsSection = !!search;
@@ -135,7 +142,7 @@ router.get('/contest-result', authMiddleware, async (req, res) => {
 
     const filterJoins = { profile: needsProfile, section: needsSection, fotoclub: needsFotoclub };
     filterQuery = applyContestResultFilters(filterQuery, {
-      filterProfileId, filterSectionIds, filterPrizes, filterCode, filterAuthor, filterCategoryIds, filterFotoclubIds, search, searchCode
+      filterProfileId, filterSectionIds, filterPrizes, filterCode, filterAuthor, filterCategoryIds, filterFotoclubIds, search: searchSql, searchCode: searchCodeSql, idsBusqueda
     }, filterJoins);
 
     // ── Total count (unique images matching filters) ──
@@ -267,7 +274,7 @@ router.get('/contest-result', authMiddleware, async (req, res) => {
     }
 
     dataQuery = applyContestResultFilters(dataQuery, {
-      filterProfileId, filterSectionIds, filterPrizes, filterCode, filterAuthor, filterCategoryIds, filterFotoclubIds, search, searchCode
+      filterProfileId, filterSectionIds, filterPrizes, filterCode, filterAuthor, filterCategoryIds, filterFotoclubIds, search: searchSql, searchCode: searchCodeSql, idsBusqueda
     }, { profile: dataJoins.profile, section: dataJoins.section, fotoclub: dataJoins.fotoclub });
 
     const itemsRaw = await dataQuery.select(selectColumns);
@@ -453,7 +460,10 @@ function extractFilterString(query, key) {
 // ── Apply contest result filters (shared between count + data queries) ──
 
 function applyContestResultFilters(query, filters, joins) {
-  const { filterProfileId, filterSectionIds, filterPrizes, filterCode, filterAuthor, filterCategoryIds, filterFotoclubIds, search, searchCode } = filters;
+  const { filterProfileId, filterSectionIds, filterPrizes, filterCode, filterAuthor, filterCategoryIds, filterFotoclubIds, search, searchCode, idsBusqueda } = filters;
+  if (idsBusqueda) {
+    query = query.whereIn('contest_result.id', idsBusqueda);
+  }
   if (filterProfileId) {
     query = query.where('image.profile_id', filterProfileId);
   }
@@ -570,6 +580,7 @@ router.post('/contest-result', authMiddleware, writeProtection, async (req, res)
     const created = await global.knex('contest_result').where({ id }).first();
 
     contestResultCache.invalidateAll();
+    invalidarTodosLosIndices();
 
     await logAction(req, `Creación de resultado de concurso - ${req.user.username}`, JSON.stringify({ contest_id, image_id, metric_id, section_id }));
 
@@ -728,6 +739,7 @@ router.post('/contest-upload', authMiddleware, writeProtection, async (req, res)
     if (guard) generateThumbnails(guard.imageId, guard.sourcePath);
 
     contestResultCache.invalidateAll();
+    invalidarTodosLosIndices();
 
     await logAction(req, `Carga de foto a concurso - ${req.user.username}`, JSON.stringify({ contest_id, section_id, title, image_id: imageId, contest_result_id: contestResultId }));
 
@@ -932,6 +944,7 @@ router.put('/contest-result/:id', authMiddleware, writeProtection, async (req, r
     const updated = await global.knex('contest_result').where({ id }).first();
 
     contestResultCache.invalidateAll();
+    invalidarTodosLosIndices();
 
     await logAction(req, `Actualización de resultado de concurso - ${req.user.username}`, JSON.stringify({ contest_result_id: id, ...updateData }));
 
@@ -961,6 +974,7 @@ router.delete('/contest-result/:id', authMiddleware, writeProtection, async (req
     await global.knex('contest_result').where({ id }).del();
 
     contestResultCache.invalidateAll();
+    invalidarTodosLosIndices();
 
     await logAction(req, `Eliminación de resultado de concurso id=${id} - ${req.user.username}`, JSON.stringify(existing));
 
@@ -1005,6 +1019,7 @@ async function generarCodigoImagen(knex, imageId, contestId, sectionId) {
 // escritura que afectan contest_result o el estado judged de un concurso.
 function invalidateContestResultCache() {
   contestResultCache.invalidateAll();
+  invalidarTodosLosIndices();
 }
 
 module.exports = router;

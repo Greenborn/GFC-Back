@@ -29,6 +29,7 @@
   "dependencies": {
     "@greenborn/express-greenborn-sgi-eventos": "^0.1.0",
     "@greenborn/express-greenborn-sso-back": "^1.14.0",
+    "@greenborn/greenborn-busqueda-memoria": "^0.1.0",
     "archiver": "^7.0.1",
     "axios": "^1.10.0",
     "bcryptjs": "^3.0.2",
