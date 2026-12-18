@@ -12,6 +12,7 @@ const { normalizeFilterValue, applyFilterObject } = require('../utils/filters.js
 const { insertAndGet } = require('../utils/db.js');
 const { escapeLikePattern } = require('../utils/strings.js');
 const { getSafeUserColumns } = require('../utils/safe-user.js');
+const { actualizarIndiceImagenes } = require('../utils/busqueda-imagenes.js');
 const upload = multer({ storage: multer.memoryStorage() });
 
 router.get('/:id', authMiddleware, async (req, res) => {
@@ -144,6 +145,7 @@ router.put('/:id', authMiddleware, upload.single('image_file'), async (req, res)
     }
 
     await global.knex('profile').where({ id: profileId }).update(updateData);
+    actualizarIndiceImagenes({ profile_id: Number(profileId) });
     const updatedProfile = await global.knex('profile').where({ id: profileId }).first();
 
     await logAction(req, `Actualización de perfil ${profileId} - ${currentUser.username}`, JSON.stringify({ profileId, updateData }));

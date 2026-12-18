@@ -4,6 +4,7 @@ const { logAction } = require('../utils/log.js');
 const { buildPaginationResponse } = require('../utils/pagination.js');
 const { insertAndGetId } = require('../utils/db.js');
 const authMiddleware = require('../middleware/authMiddleware');
+const { actualizarIndiceImagenes } = require('../utils/busqueda-imagenes.js');
 
 /**
  * GET /section
@@ -86,6 +87,7 @@ router.put('/:id', authMiddleware, async (req, res) => {
     }
 
     await global.knex('section').where('id', id).update({ name });
+    actualizarIndiceImagenes({ section_id: Number(id) });
 
     await logAction(req, 'Modificación de Sección - ' + req.user.username);
 
@@ -121,6 +123,7 @@ router.delete('/:id', authMiddleware, async (req, res) => {
     }
 
     await global.knex('section').where('id', id).del();
+    actualizarIndiceImagenes({ section_id: Number(id) });
 
     await logAction(req, 'Eliminación de Sección - ' + req.user.username);
 

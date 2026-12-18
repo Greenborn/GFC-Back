@@ -10,7 +10,7 @@ const { insertAndGetId } = require('../utils/db.js');
 const { extractBase64, getUploadsBasePath, ensureDir, processImageBuffer, saveImageFromBase64, getMimeType, getThumbnailGuard } = require('../utils/images.js');
 const authMiddleware = require('../middleware/authMiddleware');
 const writeProtection = require('../middleware/writeProtection');
-const { baseUnaccent, sanitizeSearchTerm, sanitizeSearchCode } = require('../utils/strings.js');
+const { buscarImagenes, actualizarIndiceImagenes } = require('../utils/busqueda-imagenes.js');
 const { buildPaginationResponse } = require('../utils/pagination.js');
 const { createCache } = require('../utils/cache');
 
@@ -61,66 +61,12 @@ function extractFilterString(query, key) {
   return '';
 }
 
-function applyImageSearchFilters(query, filters, joins) {
-  const { filterProfileId, filterContestId, filterSectionIds, filterPrizes, filterCode, filterAuthor, filterCategoryIds, search, searchCode } = filters;
-  if (filterProfileId) {
-    query = query.where('image.profile_id', filterProfileId);
-  }
-  if (filterContestId) {
-    query = query.where('contest_result.contest_id', filterContestId);
-  }
-  if (filterSectionIds.length > 0) {
-    query = query.whereIn('contest_result.section_id', filterSectionIds);
-  }
-  if (filterPrizes.length > 0) {
-    query = query.whereIn('metric.prize', filterPrizes);
-  }
-  if (filterCode) {
-    query = query.whereRaw(baseUnaccent('image.code') + ' LIKE ?', [`%${filterCode}%`]);
-  }
-  if (filterAuthor && joins.profile) {
-    query = query.whereRaw(
-      baseUnaccent('CONCAT_WS(\' \', profile.name, profile.last_name)') + ' LIKE ?',
-      [`%${filterAuthor}%`]
-    );
-  }
-  if (filterCategoryIds.length > 0) {
-    query = query.whereExists(function () {
-      this.select('*')
-        .from('profile_contest')
-        .whereRaw('profile_contest.profile_id = image.profile_id')
-        .whereRaw('profile_contest.contest_id = contest_result.contest_id')
-        .whereIn('profile_contest.category_id', filterCategoryIds);
-    });
-  }
-  if (search) {
-    query = query.andWhere(function () {
-      this.whereRaw(baseUnaccent('image.title') + ' LIKE ?', [`%${search}%`])
-        .orWhereRaw(baseUnaccent('image.code') + ' LIKE ?', [`%${searchCode}%`])
-        .orWhereRaw(baseUnaccent('metric.prize') + ' LIKE ?', [`%${search}%`]);
-      if (joins.profile) {
-        this.orWhereRaw(
-          baseUnaccent('CONCAT_WS(\' \', profile.name, profile.last_name)') + ' LIKE ?',
-          [`%${search}%`]
-        );
-      }
-      if (joins.section) {
-        this.orWhereRaw(baseUnaccent('section.name') + ' LIKE ?', [`%${search}%`]);
-      }
-      if (joins.fotoclub) {
-        this.orWhereRaw(baseUnaccent('fotoclub.name') + ' LIKE ?', [`%${search}%`]);
-      }
-    });
-  }
-  return query;
-}
-
 /**
  * @route GET /api/images/search
  * @desc Buscar fotografías por código o título con filtros de concurso
  * @access Private
  * @param {string} q - Término de búsqueda (retrocompatibilidad, solo código/título)
- * @param {string} search - Término de búsqueda (title, code, prize, autor, sección, fotoclub)
+ * @param {string} search - Término de búsqueda (título, código, autor, sección, concurso, categoría: lo que muestra el front)
  * @param {number} filter[contest_id] - Opcional
  * @param {number} filter[profile_id] - Opcional
  * @param {number|array} filter[section_id] - Opcional
@@ -142,159 +88,67 @@ router.get('/search', authMiddleware, async (req, res) => {
         const sortDir = req.query.sort_dir === 'desc' ? 'desc' : 'asc';
 
         // ── Parse filters ──
-        const filterProfileId = Number(extractFilterString(req.query, 'profile_id')) || null;
-        const filterContestId = Number(extractFilterString(req.query, 'contest_id')) || null;
-        const filterSectionIds = extractFilterArray(req.query, 'section_id');
-        const filterCategoryIds = extractFilterArray(req.query, 'category_id');
-        const filterPrizes = extractFilterStringArray(req.query, 'prize');
-        const filterAuthor = sanitizeSearchTerm(extractFilterString(req.query, 'author'));
-        const filterCode = sanitizeSearchCode(extractFilterString(req.query, 'code'));
+        const filtros = {
+            profileId: Number(extractFilterString(req.query, 'profile_id')) || null,
+            contestId: Number(extractFilterString(req.query, 'contest_id')) || null,
+            sectionIds: extractFilterArray(req.query, 'section_id'),
+            categoryIds: extractFilterArray(req.query, 'category_id'),
+            prizes: extractFilterStringArray(req.query, 'prize'),
+            author: extractFilterString(req.query, 'author'),
+            code: extractFilterString(req.query, 'code'),
+        };
 
-        // ── Búsqueda: q (retrocompat, código/título) y/o search (multicampo) ──
+        // ── Búsqueda: q (retrocompat) y/o search. Sólo campos visibles en el front ──
         const q = (req.query.q || '').trim();
         const rawSearch = (req.query.search || '').trim();
-        let search = sanitizeSearchTerm(rawSearch || q);
-        if (q && !rawSearch) {
-            search = sanitizeSearchTerm(q);
-        }
-        const searchCode = sanitizeSearchCode(rawSearch || q);
-        const needsSearchOrQ = !!(q || rawSearch);
+        const termino = (rawSearch || q).substring(0, 200);
 
-        // ── Determine conditional joins needed for filtering ──
-        const needsProfile = !!(search || filterAuthor || filterCategoryIds.length > 0);
-        const needsSection = !!search;
-        const needsFotoclub = !!(search && needsProfile);
-        const needsMetric = !!(filterPrizes.length > 0 || search);
-
-        // ── Base query ──
-        let baseQuery = global.knex('contest_result')
-            .leftJoin('image', 'contest_result.image_id', 'image.id');
-
-        if (needsMetric) {
-            baseQuery = baseQuery.leftJoin('metric', 'contest_result.metric_id', 'metric.id');
-        }
-        if (needsProfile) {
-            baseQuery = baseQuery.leftJoin('profile', 'image.profile_id', 'profile.id');
-        }
-        if (needsSection) {
-            baseQuery = baseQuery.leftJoin('section', 'contest_result.section_id', 'section.id');
-        }
-        if (needsFotoclub) {
-            baseQuery = baseQuery.leftJoin('fotoclub', 'profile.fotoclub_id', 'fotoclub.id');
-        }
-
-        const joins = { profile: needsProfile, section: needsSection, fotoclub: needsFotoclub };
-
-        // ── Apply filters ──
-        baseQuery = applyImageSearchFilters(baseQuery, {
-            filterProfileId, filterContestId, filterSectionIds, filterPrizes, filterCode,
-            filterAuthor, filterCategoryIds, search, searchCode
-        }, joins);
-
-        // ── Total count (unique images) ──
-        const countRow = await baseQuery.clone().countDistinct({ total: 'image.id' }).first();
-        const totalCount = Number(countRow?.total) || 0;
+        // ── Búsqueda en memoria (filtros, orden y paginación incluidos) ──
+        const resultado = await buscarImagenes({ termino, filtros, sort, sortDir, page, perPage });
+        const totalCount = resultado.total;
         const pageCount = totalCount > 0 ? Math.ceil(totalCount / perPage) : 1;
         const currentPage = page > pageCount ? pageCount : page;
-
-        // ── Paginated unique image IDs with sorting ──
-        const validSorts = { title: 'image.title', code: 'image.code' };
-        let imageQuery = baseQuery.clone()
-            .select('image.id')
-            .whereNotNull('image.id')
-            .groupBy('image.id');
-
-        if (sort === 'author' && needsProfile) {
-            imageQuery = imageQuery
-                .select(global.knex.raw(
-                    "MIN(" + baseUnaccent("CONCAT_WS(' ', profile.name, profile.last_name)") + ") as sort_value"
-                ))
-                .orderByRaw("MIN(" + baseUnaccent("CONCAT_WS(' ', profile.name, profile.last_name)") + ") " + sortDir)
-                .orderBy('image.id', sortDir === 'desc' ? 'desc' : 'asc');
-        } else if (validSorts[sort]) {
-            imageQuery = imageQuery
-                .select(global.knex.raw('MIN(??) as sort_value', [validSorts[sort]]))
-                .orderByRaw('MIN(??) ' + sortDir, [validSorts[sort]])
-                .orderBy('image.id', sortDir);
-        } else {
-            imageQuery = imageQuery
-                .select(global.knex.raw('MIN(??) as sort_value', ['image.code']))
-                .orderByRaw('MIN(??) ' + sortDir, ['image.code'])
-                .orderBy('image.id', sortDir);
-        }
-
-        const pagedImageRows = await imageQuery
-            .offset((currentPage - 1) * perPage)
-            .limit(perPage);
-
-        const pagedImageIds = pagedImageRows.map(r => r.id);
+        const filasPagina = currentPage === page
+            ? resultado.filas
+            : (await buscarImagenes({ termino, filtros, sort, sortDir, page: currentPage, perPage })).filas;
+        const pagedImageIds = filasPagina.map(f => f.image_id);
 
         let data = [];
         if (pagedImageIds.length > 0) {
-            const rows = await global.knex('contest_result')
-                .whereIn('contest_result.image_id', pagedImageIds)
-                .leftJoin('image', 'contest_result.image_id', 'image.id')
-                .leftJoin('profile', 'image.profile_id', 'profile.id')
-                .leftJoin('section', 'contest_result.section_id', 'section.id')
-                .leftJoin('contest', 'contest_result.contest_id', 'contest.id')
-                .leftJoin('profile_contest', function() {
-                    this.on('profile.id', '=', 'profile_contest.profile_id')
-                         .andOn('contest.id', '=', 'profile_contest.contest_id');
-                })
-                .leftJoin('category', 'profile_contest.category_id', 'category.id')
-                .select(
-                    'image.id as id',
-                    'image.code',
-                    'image.title',
-                    'image.profile_id',
-                    'image.url',
-                    'image.width',
-                    'image.height',
-                    'image.mime_type',
-                    'image.image_metadata',
-                    'profile.name as author_name',
-                    'profile.last_name as author_last_name',
-                    'section.name as section_name',
-                    'contest.id as contest_id',
-                    'contest.name as contest_name',
-                    'contest.judged',
-                    'contest.sub_title as contest_subtitle',
-                    'category.id as category_id',
-                    'category.name as category_name'
-                );
+            const imageRows = await global.knex('image')
+                .whereIn('id', pagedImageIds)
+                .select('id', 'url', 'width', 'height', 'mime_type', 'image_metadata');
+            const imageById = new Map(imageRows.map(r => [Number(r.id), r]));
 
-            const imageMap = {};
-            for (const r of rows) {
-                if (!imageMap[r.id]) {
-                    const isJudged = r.judged === true || r.judged === 1 || r.judged === 't';
-                    const result = {
-                        id: r.id,
-                        code: r.code,
-                        title: r.title,
-                        profile_id: r.profile_id,
-                        url: `${process.env.IMG_BASE_PATH || ''}${r.url}`,
-                        author: `${r.author_name || ''} ${r.author_last_name || ''}`.trim() || 'Autor no disponible',
-                        section: r.section_name || 'Sin sección asignada',
-                        contest: r.contest_name ? {
-                            id: r.contest_id,
-                            name: r.contest_name,
-                            subtitle: r.contest_subtitle
-                        } : null,
-                        category: r.category_name ? {
-                            id: r.category_id,
-                            name: r.category_name
-                        } : null
-                    };
-                    if (!isJudged) {
-                        delete result.width;
-                        delete result.height;
-                        delete result.mime_type;
-                        delete result.image_metadata;
-                    }
-                    imageMap[r.id] = result;
+            data = filasPagina.map(f => {
+                const img = imageById.get(f.image_id);
+                if (!img) return null;
+                const result = {
+                    id: f.image_id,
+                    code: f.code,
+                    title: f.title,
+                    profile_id: f.profile_id,
+                    url: `${process.env.IMG_BASE_PATH || ''}${img.url}`,
+                    author: f.author || 'Autor no disponible',
+                    section: f.section || 'Sin sección asignada',
+                    contest: f.contest_name ? {
+                        id: f.contest_id,
+                        name: f.contest_name,
+                        subtitle: f.contest_subtitle
+                    } : null,
+                    category: f.category_name ? {
+                        id: f.category_id,
+                        name: f.category_name
+                    } : null
+                };
+                if (f.judged) {
+                    result.width = img.width;
+                    result.height = img.height;
+                    result.mime_type = img.mime_type;
+                    result.image_metadata = img.image_metadata;
                 }
-            }
-            data = pagedImageIds.map(id => imageMap[id]).filter(Boolean);
+                return result;
+            }).filter(Boolean);
         }
 
         await logAction(req, `Búsqueda de imágenes: "${q || rawSearch}"`);
@@ -584,6 +438,7 @@ router.put('/:id', authMiddleware, writeProtection, async (req, res) => {
     await logAction(req, `Actualización de imagen id=${id} - ${req.user.username}`, JSON.stringify(updateData));
 
     imagesCache.invalidateAll();
+    actualizarIndiceImagenes({ image_id: Number(id) });
 
     res.json({ success: true, data: updated });
   } catch (error) {
@@ -621,6 +476,7 @@ router.delete('/:id', authMiddleware, writeProtection, async (req, res) => {
     await logAction(req, `Eliminación de imagen id=${id} - ${req.user.username}`, JSON.stringify({ code: existing.code, title: existing.title, profile_id: existing.profile_id }));
 
     imagesCache.invalidateAll();
+    actualizarIndiceImagenes({ image_id: Number(id) });
 
     res.json({ success: true, message: 'Imagen eliminada correctamente' });
   } catch (error) {

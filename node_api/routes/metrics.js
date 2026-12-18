@@ -6,6 +6,7 @@ const authMiddleware = require('../middleware/authMiddleware');
 const adminMiddleware = require('../middleware/adminMiddleware');
 const writeProtection = require('../middleware/writeProtection');
 const { isValidOrganizationType } = require('../utils/organizationType');
+const { actualizarIndiceImagenes } = require('../utils/busqueda-imagenes.js');
 
 router.post('/', adminMiddleware, writeProtection, async (req, res) => {
   try {
@@ -116,6 +117,7 @@ router.put('/:id', adminMiddleware, writeProtection, async (req, res) => {
     }
 
     await global.knex('metric').where({ id }).update({ prize, score: scoreNum });
+    actualizarIndiceImagenes({ metric_id: Number(id) });
     const updated = await global.knex('metric').where({ id }).first();
 
     await logAction(req, `Modificación de métrica - ${req.user.username}`, JSON.stringify({ id, prize, score: scoreNum }));
@@ -140,6 +142,7 @@ router.delete('/:id', adminMiddleware, writeProtection, async (req, res) => {
     }
 
     await global.knex('metric').where({ id }).del();
+    actualizarIndiceImagenes({ metric_id: Number(id) });
 
     await logAction(req, `Eliminación de métrica id=${id} - ${req.user.username}`, JSON.stringify(existing));
 

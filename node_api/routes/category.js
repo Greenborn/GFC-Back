@@ -4,6 +4,7 @@ const { logAction } = require('../utils/log.js');
 const { buildPaginationResponse } = require('../utils/pagination.js');
 const authMiddleware = require('../middleware/authMiddleware');
 const writeProtection = require('../middleware/writeProtection.js');
+const { actualizarIndiceImagenes } = require('../utils/busqueda-imagenes.js');
 
 /**
  * GET /category
@@ -89,6 +90,7 @@ router.put('/edit', authMiddleware, writeProtection, async (req, res) => {
         mostrar_en_ranking
       })
 
+    actualizarIndiceImagenes({ category_id: Number(id) });
     await logAction(req, 'Modificación de Categoría - ' + req.user.username) 
 
     // Verificar si se actualizó el registro correctamente

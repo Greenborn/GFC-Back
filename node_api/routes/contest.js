@@ -30,6 +30,7 @@ const {
     getJobSnapshot
 } = require('../utils/compressed-photos');
 const { createCache } = require('../utils/cache');
+const { actualizarIndiceImagenes } = require('../utils/busqueda-imagenes.js');
 
 const contestCache = createCache();
 
@@ -609,6 +610,7 @@ router.put('/:id', adminMiddleware, upload.fields([
 
         if (Object.prototype.hasOwnProperty.call(updateData, 'judged')) {
             invalidateContestResultCache();
+            actualizarIndiceImagenes({ contest_id: Number(contestId) });
         }
 
         await logAction(req, `Actualización de Concurso - ${req.user.username}`, { before: existingContest, after: updateData });
@@ -652,6 +654,7 @@ router.put('/:id/set-judging', adminMiddleware, async (req, res) => {
             .update({ is_judging: true, judged: false, judging_stage: 'preseleccion' });
 
         invalidateContestResultCache();
+        actualizarIndiceImagenes({ contest_id: Number(contestId) });
         contestCache.invalidateAll();
 
         await logAction(req, `Concurso puesto en juzgamiento - ${req.user.username}`, {
@@ -901,6 +904,7 @@ router.put('/:id/finalizar-judging', authMiddleware, async (req, res) => {
         });
 
         invalidateContestResultCache();
+        actualizarIndiceImagenes({ contest_id: Number(contestId) });
         invalidateJudgedZip(contestId);
         contestCache.invalidateAll();
 

@@ -11,6 +11,7 @@ const { saveImageFromBase64, getMimeType, getThumbnailGuard } = require('../util
 const { generateThumbnails } = require('./images.js');
 const { canJudge } = require('../utils/judging-access');
 const { idsRankeadosConcurso, invalidarTodosLosIndices } = require('../utils/busqueda-concurso');
+const { actualizarIndiceImagenes } = require('../utils/busqueda-imagenes.js');
 
 const contestResultCache = createCache(24 * 60 * 60 * 1000);
 
@@ -581,6 +582,7 @@ router.post('/contest-result', authMiddleware, writeProtection, async (req, res)
 
     contestResultCache.invalidateAll();
     invalidarTodosLosIndices();
+    actualizarIndiceImagenes({ cr_id: Number(id) });
 
     await logAction(req, `Creación de resultado de concurso - ${req.user.username}`, JSON.stringify({ contest_id, image_id, metric_id, section_id }));
 
@@ -740,6 +742,7 @@ router.post('/contest-upload', authMiddleware, writeProtection, async (req, res)
 
     contestResultCache.invalidateAll();
     invalidarTodosLosIndices();
+    actualizarIndiceImagenes({ cr_id: Number(contestResultId) });
 
     await logAction(req, `Carga de foto a concurso - ${req.user.username}`, JSON.stringify({ contest_id, section_id, title, image_id: imageId, contest_result_id: contestResultId }));
 
@@ -945,6 +948,7 @@ router.put('/contest-result/:id', authMiddleware, writeProtection, async (req, r
 
     contestResultCache.invalidateAll();
     invalidarTodosLosIndices();
+    actualizarIndiceImagenes({ cr_id: Number(id) });
 
     await logAction(req, `Actualización de resultado de concurso - ${req.user.username}`, JSON.stringify({ contest_result_id: id, ...updateData }));
 
@@ -975,6 +979,7 @@ router.delete('/contest-result/:id', authMiddleware, writeProtection, async (req
 
     contestResultCache.invalidateAll();
     invalidarTodosLosIndices();
+    actualizarIndiceImagenes({ cr_id: Number(id) });
 
     await logAction(req, `Eliminación de resultado de concurso id=${id} - ${req.user.username}`, JSON.stringify(existing));
 
@@ -1013,6 +1018,7 @@ async function generarCodigoImagen(knex, imageId, contestId, sectionId) {
 
   const newCode = `${randomNum}_${year}_${contestId}_${sectionName}_${imageId}`;
   await knex('image').where({ id: imageId }).update({ code: newCode });
+  actualizarIndiceImagenes({ image_id: Number(imageId) });
 }
 
 // Invalida el caché de resultados de concurso. Se usa tras operaciones de

@@ -1,6 +1,10 @@
 // Script CLI para regenerar códigos de imágenes de un concurso
 // Uso: node node_api/commands/regenerar_codigos.js <contest_id>
 //
+// IMPORTANTE: tras ejecutarlo hay que REINICIAR EL SERVIDOR para que los cambios
+// hagan efecto: la búsqueda de fotografías mantiene un índice en memoria que este
+// proceso no puede actualizar.
+//
 // Formato del código: [random4d]_[año]_[id_concurso]_[nombre_seccion]_[id_image]
 
 const path = require('path');
@@ -82,6 +86,7 @@ async function generarCodigoUnico(knex, imageId, contestId, sectionName, usedRan
     }
 
     console.log(`✔ Completado. ${actualizados} códigos actualizados.`);
+    console.log('⚠ Reiniciar el servidor para que la búsqueda de fotografías refleje los nuevos códigos.');
     process.exit(0);
   } catch (err) {
     console.error('ERROR:', err?.message || err);

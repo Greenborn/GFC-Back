@@ -6,6 +6,7 @@ const { logAction } = require('../utils/log.js');
 const { normalizeFilterValue, parseFilterParams, applyFilterObject } = require('../utils/filters.js');
 const { insertAndGetId, insertAndGet } = require('../utils/db.js');
 const { MINIMAL_USER_COLUMNS, getSafeUserColumns } = require('../utils/safe-user.js');
+const { actualizarIndiceImagenes } = require('../utils/busqueda-imagenes.js');
 
 router.get('/', authMiddleware, async (req, res) => {
   try {
@@ -229,6 +230,7 @@ router.post('/', authMiddleware, writeProtection, async (req, res) => {
       contest_id,
       category_id: category_id || null
     });
+    actualizarIndiceImagenes({ profile_id: Number(profile_id), contest_id: Number(contest_id) });
 
     let item = await global.knex('profile_contest').where({ id }).first();
 
@@ -312,6 +314,7 @@ router.delete('/:id', authMiddleware, writeProtection, async (req, res) => {
     }
 
     await global.knex('profile_contest').where({ id }).del();
+    actualizarIndiceImagenes({ profile_id: Number(record.profile_id), contest_id: Number(record.contest_id) });
 
     await logAction(req, `Eliminación de inscripción en concurso id=${id} - ${req.user.username}`, JSON.stringify(record));
 
