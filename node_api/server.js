@@ -1,6 +1,5 @@
 const config = require('dotenv').config()
 global.config = config.parsed
-console.log('Configuración cargada:', global.config)
 
 const express = require("express")
 const app_admin = require('express')();
@@ -28,6 +27,16 @@ app_admin.use(cors(corsOptions))
 
 // Configuración de body parser
 app_admin.use(bodyParser.json({ limit: '100mb', extended: true }))
+
+// Si el front envía unique_id repetido (ej. el interceptor del SSO y un append manual),
+// Express lo parsea como array y el middleware SSO responde 400 "unique_id requerido".
+// Nos quedamos con el primer valor para que la validación no falle.
+app_admin.use((req, res, next) => {
+  if (Array.isArray(req.query?.unique_id)) {
+    req.query.unique_id = req.query.unique_id[0];
+  }
+  next();
+})
 
 // Configuración de sesiones
 app_admin.use(Session({
