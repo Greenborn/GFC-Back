@@ -3,7 +3,7 @@ const router = express.Router();
 const authMiddleware = require('../middleware/authMiddleware');
 const writeProtection = require('../middleware/writeProtection.js');
 const { logAction } = require('../utils/log.js');
-const { sanitizarNombreSeccion, sanitizeSearchTerm, baseUnaccent, sanitizeSearchCode, removeAccents } = require('../utils/strings.js');
+const { sanitizarNombreSeccion, sanitizeSearchTerm, baseUnaccent, sanitizeSearchCode } = require('../utils/strings.js');
 const { insertAndGetId } = require('../utils/db.js');
 const { buildPaginationResponse } = require('../utils/pagination.js');
 const { createCache } = require('../utils/cache');
@@ -104,7 +104,7 @@ router.get('/contest-result', authMiddleware, async (req, res) => {
     const filterAuthor = sanitizeSearchTerm(extractFilterString(req.query, 'author'));
     const filterCode = sanitizeSearchCode(extractFilterString(req.query, 'code'));
     const search = sanitizeSearchTerm(rawSearch);
-    const searchCode = removeAccents(rawSearch);
+    const searchCode = sanitizeSearchCode(rawSearch);
 
     const crCacheKey = contest.judged ? 'cr:' + cacheKeyFromQuery(req.query) : null;
     if (crCacheKey) {
@@ -487,7 +487,7 @@ function applyContestResultFilters(query, filters, joins) {
   if (search) {
     query = query.andWhere(function () {
       this.whereRaw(baseUnaccent('image.title') + ' LIKE ?', [`%${search}%`])
-        .orWhereRaw(baseUnaccent('image.code') + ' = ?', [searchCode])
+        .orWhereRaw(baseUnaccent('image.code') + ' LIKE ?', [`%${searchCode}%`])
         .orWhereRaw(baseUnaccent('metric.prize') + ' LIKE ?', [`%${search}%`]);
       if (joins.profile) {
         this.orWhereRaw(
