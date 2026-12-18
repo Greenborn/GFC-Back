@@ -11,6 +11,7 @@ const { saveImageFromBase64, getMimeType } = require('../utils/images.js')
 const Mailer = require('../controllers/mailer.js')
 const writeProtection = require('../middleware/writeProtection.js')
 const ssoService = require('../sso')
+const eventosSgi = require('../utils/eventos_sgi.js')
 
 const MAX_SESSIONS = 5
 const MAX_RECOVERY_ATTEMPTS = 5
@@ -305,6 +306,8 @@ router.post('/cerrar_sesion', async (req, res) => {
       } catch (_) {
         await global.knex('user').where({ access_token: bearerToken }).update({ access_token: null });
       }
+      // Descarta también la sesión SSO cacheada para ese token
+      ssoService.invalidateSsoSession(bearerToken);
     }
     req.session.destroy((err) => {
       if (err) {
@@ -332,6 +335,9 @@ router.get('/session', async (req, res) => {
   }
 });
 
+// Códigos del SSO que indican que la sesión ya no existe o expiró
+const SSO_SESSION_CERRADA = ['SESSION_EXPIRED', 'SESSION_NOT_FOUND'];
+
 async function verificarTokenSSO(req, unique_id) {
   const authHeader = req.headers['authorization'];
   if (!authHeader || !authHeader.startsWith('Bearer ')) {
@@ -345,12 +351,19 @@ async function verificarTokenSSO(req, unique_id) {
   try {
     const verifyRes = await ssoService.verifySsoToken(token, unique_id);
     if (!verifyRes.data?.success || !verifyRes.data?.data?.valid) {
+      // Sesión cerrada en el SSO: el cliente debe volver a iniciar sesión
+      if (SSO_SESSION_CERRADA.includes(verifyRes.data?.error)) {
+        return { error: 'Sesión SSO cerrada', require_reauth: true };
+      }
       return { error: 'Token SSO inválido' };
     }
     return { token, user: verifyRes.data.data.user };
   } catch (ssoErr) {
     const ssoBody = ssoErr.response?.data;
     console.error(`[Register] Error SSO: ${JSON.stringify(ssoBody) || ssoErr.message}`);
+    if (SSO_SESSION_CERRADA.includes(ssoBody?.error)) {
+      return { error: 'Sesión SSO cerrada', require_reauth: true };
+    }
     return { error: 'Token SSO inválido' };
   }
 }
@@ -400,10 +413,14 @@ router.post('/register', writeProtection, async (req, res) => {
     if (sso) {
       const verif = await verificarTokenSSO(req, unique_id);
       if (verif.error) {
-        return res.status(401).json({ success: false, message: verif.error });
+        return res.status(401).json({ success: false, message: verif.error, ...(verif.require_reauth && { require_reauth: true }) });
       }
       const ssoEmail = verif.user?.email;
-      if (!ssoEmail || String(ssoEmail).toLowerCase() !== String(emailBody).toLowerCase()) {
+      // Respuesta del SSO sin email: se pide reautenticación
+      if (!ssoEmail) {
+        return res.status(401).json({ success: false, message: 'La sesión SSO no tiene email', require_reauth: true });
+      }
+      if (String(ssoEmail).toLowerCase() !== String(emailBody).toLowerCase()) {
         return res.status(403).json({ success: false, message: 'El email no coincide con el de la sesión SSO' });
       }
       email = ssoEmail;
@@ -501,6 +518,7 @@ router.post('/register', writeProtection, async (req, res) => {
       };
     });
 
+    if (resultado.status === 201) eventosSgi.usuarioRegistrado(sso ? 'sso' : 'email');
     return res.status(resultado.status).json(resultado.body);
   } catch (error) {
     console.error('[Register] Error:', error);
@@ -512,12 +530,12 @@ router.get('/profile-completion', async (req, res) => {
   const unique_id = req.query?.unique_id;
   const verif = await verificarTokenSSO(req, unique_id);
   if (verif.error) {
-    return res.status(401).json({ success: false, message: verif.error });
+    return res.status(401).json({ success: false, message: verif.error, ...(verif.require_reauth && { require_reauth: true }) });
   }
 
   const ssoEmail = verif.user?.email;
   if (!ssoEmail) {
-    return res.status(400).json({ success: false, message: 'Email de sesión no disponible' });
+    return res.status(401).json({ success: false, message: 'Email de sesión no disponible', require_reauth: true });
   }
 
   try {

@@ -1,4 +1,5 @@
-const express = require('express');
+const express = require('express')
+const eventosSgi = require('../utils/eventos_sgi.js');
 const router = express.Router();
 const crypto = require('crypto');
 const fs = require('fs');
@@ -513,6 +514,8 @@ router.post('/', authMiddleware, writeProtection, async (req, res) => {
     await logAction(req, `Creación de imagen - ${req.user.username}`, JSON.stringify({ code, title, profile_id, id }));
 
     imagesCache.invalidateAll();
+
+    eventosSgi.fotoPublicada(id);
 
     res.status(201).json({ success: true, data: created });
   } catch (error) {

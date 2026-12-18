@@ -1,16 +1,27 @@
-const { createSsoAuth } = require('express-greenborn-sso-back');
+const { createSsoAuth } = require('@greenborn/express-greenborn-sso-back');
 
 // La creación de usuarios/perfiles queda EXCLUSIVAMENTE en el flujo de registro
 // (POST /auth/register). Esta función solo retorna el usuario local existente por
 // email (sin crearlo), para que el middleware del socket autentique/linkee al
 // usuario ya registrado y no genere filas duplicadas en cada login SSO.
-function createUserFromSso(ssoUser, ctx) {
+// Si el email no está registrado se lanza SSO_USER_NOT_LINKED: el paquete responde
+// 403 y así nunca llega una petición con req.user null a las rutas.
+async function createUserFromSso(ssoUser, ctx) {
   const email = ssoUser?.email;
-  if (!email || !ctx?.knex) return null;
-  return ctx.knex(ctx.tables.user)
+  if (!email || !ctx?.knex) {
+    const error = new Error('El usuario del SSO no tiene email');
+    error.code = 'SSO_USER_NOT_LINKED';
+    throw error;
+  }
+  const user = await ctx.knex(ctx.tables.user)
     .whereRaw('LOWER(email) = ?', [String(email).toLowerCase()])
-    .first()
-    .catch(() => null);
+    .first();
+  if (!user) {
+    const error = new Error('El email no está registrado en la aplicación');
+    error.code = 'SSO_USER_NOT_LINKED';
+    throw error;
+  }
+  return user;
 }
 
 const sso = createSsoAuth({

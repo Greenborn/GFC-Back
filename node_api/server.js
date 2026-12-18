@@ -12,6 +12,11 @@ const bodyParser = require("body-parser")
 require('./knexfile.js'); // Esto inicializa global.knex
 const LogOperacion = require('./controllers/log_operaciones.js');
 const sso = require('./sso.js');
+const eventosSgi = require('./utils/eventos_sgi.js');
+
+// Errores no controlados y console.error(Error) se reportan al SGI
+eventosSgi.capturarErroresGlobales();
+eventosSgi.capturarConsoleError();
 
 // Configuración de CORS
 const cors_origin = (process.env.CORS_ORIGIN || 'http://localhost:3000').split(' ')
@@ -134,6 +139,7 @@ global.socket = socket;
 require('./utils/judge-socket').init(socket);
 
 // Manejo de errores global
+app_admin.use(eventosSgi.middlewareErrores());
 app_admin.use((err, req, res, next) => {
     console.error('Error no manejado:', err);
     res.status(500).json({
@@ -152,6 +158,7 @@ global.knex.migrate.latest()
   .finally(() => {
     server_admin.listen(port, () => {
         console.log(`Servidor API Admin escuchando en puerto ${port}`);
+        eventosSgi.servicioIniciado(port);
         console.log(`Base de datos configurada: ${process.env.DB_CLIENT || 'postgresql'}`);
         console.log(`Health check disponible en: http://localhost:${port}/health`);
     });

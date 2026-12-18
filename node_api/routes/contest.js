@@ -1,4 +1,5 @@
 const express = require('express');
+const eventosSgi = require('../utils/eventos_sgi.js');
 const path = require('path');
 const fs = require('fs');
 const multer = require('multer');
@@ -116,6 +117,8 @@ router.post('/', authMiddleware, upload.fields([
         await logAction(req, `Creación de Concurso - ${req.user.username}`, { new: contestData });
 
         contestCache.invalidateAll();
+
+        eventosSgi.concursoCreado(contestId, name);
 
         return res.status(201).json({
             success: true,
