@@ -28,7 +28,7 @@
   "homepage": "https://github.com/Greenborn/GFC-Back#readme",
   "dependencies": {
     "@greenborn/express-greenborn-sgi-eventos": "^0.1.0",
-    "@greenborn/express-greenborn-sso-back": "^1.14.0",
+    "@greenborn/express-greenborn-sso-back": "^1.17.0",
     "@greenborn/greenborn-busqueda-memoria": "^0.1.0",
     "archiver": "^7.0.1",
     "axios": "^1.10.0",
