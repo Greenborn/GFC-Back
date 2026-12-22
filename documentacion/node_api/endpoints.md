@@ -2258,6 +2258,10 @@ Obtiene todas las fotos del año registradas para una temporada específica, ord
 - **Ordenamiento**: Por campo `orden` ascendente
 - **Filtrado**: Por temporada exacta
 
+### Formatos de carga admitidos (POST `/foto-del-anio`)
+- **Con carpetas:** `eleccion_jurado`, `eleccion_publico`, `primera/{sub_seccion,color,monocromo}/eleccion_jurado` y lo mismo para `estimulo` (8 fotos).
+- **Fotos sueltas:** las 6 fotos de categoría en la raíz; la categoría y la sección se obtienen de la base de datos. Las carpetas `eleccion_jurado` y `eleccion_publico` son opcionales: si faltan, no se registran esos dos premios.
+
 ### 12.3 Obtener Todas las Fotos del Año
 **GET** `/foto-del-anio`
 

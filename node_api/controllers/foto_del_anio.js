@@ -1,4 +1,88 @@
 const { logAction } = require('../utils/log.js');
+const { sanitizarNombreSeccion } = require('../utils/strings.js');
+
+// Puestos de la foto del año. Los de categoría indican categoría y sección (normalizadas).
+const PUESTOS = [
+    { ruta: 'directorios.eleccion_jurado.archivos[0]', puesto: 'Fotografía del Año - Elección Jurado', orden: 1 },
+    { ruta: 'directorios.eleccion_publico.archivos[0]', puesto: 'Fotografía del Año - Elección Público', orden: 2 },
+    { categoria: 'primera', seccion: 'sub_seccion', puesto: 'Fotografía del Año Primera - Subsección - Elección Jurado', orden: 3 },
+    { categoria: 'primera', seccion: 'color', puesto: 'Fotografía del Año Primera - Color - Elección Jurado', orden: 4 },
+    { categoria: 'primera', seccion: 'monocromo', puesto: 'Fotografía del Año Primera - Monocromo - Elección Jurado', orden: 5 },
+    { categoria: 'estimulo', seccion: 'sub_seccion', puesto: 'Fotografía del Año Estímulo - Subsección - Elección Jurado', orden: 6 },
+    { categoria: 'estimulo', seccion: 'color', puesto: 'Fotografía del Año Estímulo - Color - Elección Jurado', orden: 7 },
+    { categoria: 'estimulo', seccion: 'monocromo', puesto: 'Fotografía del Año Estímulo - Monocromo - Elección Jurado', orden: 8 }
+].map(p => p.categoria
+    ? { ...p, ruta: `directorios.${p.categoria}.subdirectorios.${p.seccion}.subdirectorios.eleccion_jurado.archivos[0]` }
+    : p);
+
+const sinExtension = nombre => nombre.replace(/\.[^.]+$/, '');
+
+/**
+ * Busca la imagen de cada nombre de archivo. Primero por código exacto y, si no está,
+ * por el id de imagen y de concurso que trae el nombre ([nro]_[año]_[concurso]_[seccion]_[id]),
+ * para tolerar diferencias en la forma de escribir la sección.
+ */
+async function buscarImagenes(trx, nombres) {
+    const columnas = ['id', 'code', 'title', 'profile_id', 'url'];
+    const codigos = [...new Set(nombres.map(sinExtension))];
+    const porCodigo = await trx('image').whereIn('code', codigos).select(columnas);
+    const mapa = new Map();
+    const noEncontrados = [];
+
+    for (const codigo of codigos) {
+        let imagen = porCodigo.find(img => img.code === codigo);
+        const partes = codigo.match(/^\d+_\d{4}_(\d+)_.+_(\d+)$/);
+        if (!imagen && partes) {
+            const [, contestId, imageId] = partes.map(Number);
+            const resultado = await trx('contest_result').where({ image_id: imageId, contest_id: contestId }).first();
+            if (resultado) {
+                imagen = await trx('image').where({ id: imageId }).select(columnas).first();
+            }
+        }
+        if (imagen) mapa.set(codigo, imagen);
+        else noEncontrados.push(codigo);
+    }
+
+    if (noEncontrados.length) {
+        throw new Error(`Fotografías no encontradas en la base de datos: ${noEncontrados.join(', ')}`);
+    }
+    return mapa;
+}
+
+/**
+ * Formato de fotos sueltas: determina el puesto de cada una según la categoría
+ * en la que se inscribió su autor y la sección en la que participó.
+ */
+async function clasificarSueltas(trx, nombres, mapaImagenes, resultados) {
+    const asignadas = new Map();
+
+    for (const nombreArchivo of nombres) {
+        const imagen = mapaImagenes.get(sinExtension(nombreArchivo));
+        const resultado = resultados.find(r => r.image_id === imagen.id);
+        const inscripcion = await trx('profile_contest')
+            .where({ profile_id: imagen.profile_id, contest_id: resultado.contest_id })
+            .first();
+        const categoria = inscripcion && await trx('category').where({ id: inscripcion.category_id }).first();
+        const seccion = await trx('section').where({ id: resultado.section_id }).first();
+        const puesto = PUESTOS.find(p => p.categoria
+            && p.categoria === sanitizarNombreSeccion(categoria?.name)
+            && p.seccion === sanitizarNombreSeccion(seccion?.name));
+
+        if (!puesto) {
+            throw new Error(`No se pudo ubicar ${nombreArchivo} (categoría: ${categoria?.name ?? 'sin inscripción'}, sección: ${seccion?.name ?? 'sin sección'})`);
+        }
+        if (asignadas.has(puesto.orden)) {
+            throw new Error(`Hay dos fotografías para "${puesto.puesto}": ${asignadas.get(puesto.orden).nombreArchivo} y ${nombreArchivo}`);
+        }
+        asignadas.set(puesto.orden, { nombreArchivo, puesto: puesto.puesto, orden: puesto.orden });
+    }
+
+    const faltantes = PUESTOS.filter(p => p.categoria && !asignadas.has(p.orden));
+    if (faltantes.length) {
+        throw new Error(`Faltan fotografías para: ${faltantes.map(p => p.puesto).join('; ')}`);
+    }
+    return [...asignadas.values()];
+}
 
 /**
  * Obtiene un valor de un objeto usando una ruta tipo dot notation
@@ -45,75 +129,39 @@ class FotoDelAnioController {
                 });
             }
 
-            // Definir las rutas de las fotografías esperadas
-            const rutasFotosEsperadas = [
-                { ruta: 'directorios.eleccion_jurado.archivos[0]', puesto: 'Fotografía del Año - Elección Jurado', orden: 1 },
-                { ruta: 'directorios.eleccion_publico.archivos[0]', puesto: 'Fotografía del Año - Elección Público', orden: 2 },
-                { ruta: 'directorios.primera.subdirectorios.sub_seccion.subdirectorios.eleccion_jurado.archivos[0]', puesto: 'Fotografía del Año Primera - Subsección - Elección Jurado', orden: 3 },
-                { ruta: 'directorios.primera.subdirectorios.color.subdirectorios.eleccion_jurado.archivos[0]', puesto: 'Fotografía del Año Primera - Color - Elección Jurado', orden: 4 },
-                { ruta: 'directorios.primera.subdirectorios.monocromo.subdirectorios.eleccion_jurado.archivos[0]', puesto: 'Fotografía del Año Primera - Monocromo - Elección Jurado', orden: 5 },
-                { ruta: 'directorios.estimulo.subdirectorios.sub_seccion.subdirectorios.eleccion_jurado.archivos[0]', puesto: 'Fotografía del Año Estímulo - Subsección - Elección Jurado', orden: 6 },
-                { ruta: 'directorios.estimulo.subdirectorios.color.subdirectorios.eleccion_jurado.archivos[0]', puesto: 'Fotografía del Año Estímulo - Color - Elección Jurado', orden: 7 },
-                { ruta: 'directorios.estimulo.subdirectorios.monocromo.subdirectorios.eleccion_jurado.archivos[0]', puesto: 'Fotografía del Año Estímulo - Monocromo - Elección Jurado', orden: 8 }
-            ];
+            // Formato con carpetas (primera/estimulo) o fotos sueltas en la raíz.
+            // En fotos sueltas, las carpetas de elección jurado/público son opcionales.
+            const sueltas = (req.body.archivos ?? []).filter(a => /\.(jpe?g|png)$/i.test(a));
+            const formatoSuelto = !directorios.primera && !directorios.estimulo && sueltas.length > 0;
 
-            // Extraer las fotografías de la estructura jerárquica
             const fotosExtraidas = [];
             const erroresValidacion = [];
 
-            for (const rutaConfig of rutasFotosEsperadas) {
-                try {
-                    const archivo = obtenerValorPorRuta(req.body, rutaConfig.ruta);
-                    
-                    if (!archivo) {
-                        erroresValidacion.push(`No se encontró fotografía en: ${rutaConfig.ruta}`);
-                        continue;
-                    }
+            for (const { ruta, puesto, orden, categoria } of PUESTOS) {
+                if (formatoSuelto && categoria) continue;
 
-                    fotosExtraidas.push({
-                        nombreArchivo: archivo,
-                        puesto: rutaConfig.puesto,
-                        orden: rutaConfig.orden
-                    });
-                } catch (error) {
-                    erroresValidacion.push(`Error al extraer fotografía de ${rutaConfig.ruta}: ${error.message}`);
+                const nombreArchivo = obtenerValorPorRuta(req.body, ruta);
+                if (nombreArchivo) {
+                    fotosExtraidas.push({ nombreArchivo, puesto, orden });
+                } else if (!formatoSuelto) {
+                    erroresValidacion.push(`No se encontró fotografía en: ${ruta}`);
                 }
             }
 
-            // Validar que se encontraron todas las fotografías
-            if (fotosExtraidas.length !== 8) {
+            if (!formatoSuelto && fotosExtraidas.length !== PUESTOS.length) {
                 return res.status(400).json({
                     success: false,
                     message: `Se requieren exactamente 8 fotografías, se encontraron ${fotosExtraidas.length}`,
                     errores: erroresValidacion
                 });
             }
+            const sinEleccionGeneral = formatoSuelto && fotosExtraidas.length === 0;
 
             // Usar transacción para garantizar consistencia
             const resultado = await global.knex.transaction(async (trx) => {
-                // Extraer códigos de las fotografías (quitar extensión)
-                const codigosFotos = fotosExtraidas.map(f => f.nombreArchivo.replace(/\.[^.]+$/, ''));
-                
-                // Obtener códigos únicos (pueden haber duplicados porque la misma foto gana en varias categorías)
-                const codigosUnicos = [...new Set(codigosFotos)];
-
-                // Buscar todas las fotografías en la base de datos
-                const imagenes = await trx('image')
-                    .whereIn('code', codigosUnicos)
-                    .select('id', 'code', 'title', 'profile_id', 'url');
-
-                // Validar que todas las fotografías únicas existan
-                if (imagenes.length !== codigosUnicos.length) {
-                    const codigosEncontrados = imagenes.map(img => img.code);
-                    const codigosNoEncontrados = codigosUnicos.filter(c => !codigosEncontrados.includes(c));
-                    throw new Error(`Fotografías no encontradas en la base de datos: ${codigosNoEncontrados.join(', ')}`);
-                }
-
-                // Crear mapa de código a imagen
-                const mapaImagenes = {};
-                imagenes.forEach(img => {
-                    mapaImagenes[img.code] = img;
-                });
+                const nombres = [...fotosExtraidas.map(f => f.nombreArchivo), ...(formatoSuelto ? sueltas : [])];
+                const mapaImagenes = await buscarImagenes(trx, nombres);
+                const imagenes = [...new Map([...mapaImagenes.values()].map(img => [img.id, img])).values()];
 
                 // Obtener IDs de imágenes
                 const imageIds = imagenes.map(img => img.id);
@@ -121,13 +169,17 @@ class FotoDelAnioController {
                 // Buscar en contest_result
                 const contestResults = await trx('contest_result')
                     .whereIn('image_id', imageIds)
-                    .select('image_id', 'contest_id');
+                    .select('image_id', 'contest_id', 'section_id');
 
                 // Validar que todas las imágenes tengan contest_result
-                if (contestResults.length !== imagenes.length) {
-                    const imageIdsEnResultados = contestResults.map(cr => cr.image_id);
-                    const imageIdsSinResultado = imageIds.filter(id => !imageIdsEnResultados.includes(id));
+                const imageIdsSinResultado = imageIds.filter(id => !contestResults.some(cr => cr.image_id === id));
+                if (imageIdsSinResultado.length) {
                     throw new Error(`Fotografías sin resultados de concurso: ${imageIdsSinResultado.join(', ')}`);
+                }
+
+                if (formatoSuelto) {
+                    fotosExtraidas.push(...await clasificarSueltas(trx, sueltas, mapaImagenes, contestResults));
+                    fotosExtraidas.sort((a, b) => a.orden - b.orden);
                 }
 
                 // Obtener IDs de concursos
@@ -148,12 +200,6 @@ class FotoDelAnioController {
 
                 const temporada = aniosUnicos[0];
 
-                // Crear mapa de image_id a contest_id
-                const mapaContestResult = {};
-                contestResults.forEach(cr => {
-                    mapaContestResult[cr.image_id] = cr.contest_id;
-                });
-
                 // Obtener IDs de perfiles únicos
                 const profileIds = [...new Set(imagenes.map(img => img.profile_id))];
 
@@ -173,8 +219,7 @@ class FotoDelAnioController {
 
                 // Preparar registros para insertar
                 const fotosParaInsertar = fotosExtraidas.map(foto => {
-                    const codigo = foto.nombreArchivo.replace(/\.[^.]+$/, '');
-                    const imagen = mapaImagenes[codigo];
+                    const imagen = mapaImagenes.get(sinExtension(foto.nombreArchivo));
                     
                     return {
                         id_foto: imagen.id,
@@ -197,7 +242,8 @@ class FotoDelAnioController {
 
             return res.json({
                 success: true,
-                message: `Se registraron exitosamente ${resultado.cantidad} fotos del año para la temporada ${resultado.temporada}`,
+                message: `Se registraron exitosamente ${resultado.cantidad} fotos del año para la temporada ${resultado.temporada}`
+                    + (sinEleccionGeneral ? '. Falta la Fotografía del Año de jurado y público: agregá las carpetas eleccion_jurado y eleccion_publico y volvé a cargar.' : ''),
                 data: {
                     temporada: resultado.temporada,
                     cantidad_fotos: resultado.cantidad

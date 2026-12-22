@@ -33,7 +33,12 @@ function crearKnex(tablas) {
             })
             .map(f => ({ ...f }));
         const q = {
-            where(col, valor) { filtros.push(f => String(f[col]) === String(valor)); return q; },
+            where(col, valor) {
+                for (const [c, v] of Object.entries(typeof col === 'object' ? col : { [col]: valor })) {
+                    filtros.push(f => String(f[c]) === String(v));
+                }
+                return q;
+            },
             andWhere(col, valor) { return q.where(col, valor); },
             whereIn(col, valores) { filtros.push(f => valores.includes(f[col])); return q; },
             orderBy(col, dir = 'asc') { ordenes.push([col, dir]); return q; },
@@ -159,6 +164,58 @@ async function main() {
     datos = await listar();
     assert.deepStrictEqual(datos.map(t => t.items.length), [8, 2, 2]);
     console.log('OK  recargar 2026 reemplaza solo esa temporada');
+
+    // Fotos sueltas (sin carpetas por categoría), con nombres en formato viejo y nuevo
+    const sueltas = [
+        ['primera', 'Sub Sección', '1111_2026_57_Sub Sección_201.jpg'],
+        ['primera', 'Color', '2222_2026_56_Color_202.jpg'],
+        ['primera', 'Monocromo', '3333_2026_72_monocromo_203.jpg'],
+        ['estimulo', 'Sub Sección', '4444_2026_68_sub_seccion_204.jpg'],
+        ['estimulo', 'Color', '5555_2026_70_color_205.jpg'],
+        ['estimulo', 'Monocromo', '6666_2026_75_monocromo_206.jpg']
+    ];
+    const idsCategoria = { primera: 1, estimulo: 2 };
+    const idsSeccion = { 'Sub Sección': 1, Color: 2, Monocromo: 3 };
+    tablas.category = [{ id: 1, name: 'Primera' }, { id: 2, name: 'Estímulo' }];
+    tablas.section = Object.entries(idsSeccion).map(([name, id]) => ({ id, name }));
+    tablas.profile_contest = [];
+    sueltas.forEach(([categoria, seccion, archivo], i) => {
+        const id = 201 + i;
+        const contest_id = Number(archivo.split('_')[2]);
+        // El código de la 201 difiere del nombre del archivo: se ubica por id y concurso
+        const code = id === 201 ? '1111_2026_57_sub_seccion_201' : archivo.replace('.jpg', '');
+        tablas.image.push({ id, code, title: `Título ${id}`, profile_id: id, url: `${id}.jpg` });
+        tablas.profile.push({ id, name: 'N', last_name: 'A' });
+        tablas.contest.push({ id: contest_id, end_date: '2026-11-30T12:00:00Z' });
+        tablas.contest_result.push({ image_id: id, contest_id, section_id: idsSeccion[seccion] });
+        tablas.profile_contest.push({ profile_id: id, contest_id, category_id: idsCategoria[categoria] });
+    });
+    const cargarSueltas = async (archivos, directorios = {}) => {
+        const res = crearRes();
+        await controller.registrarFotosDelAnio({ user: { id: 1, username: 'admin' }, body: { raiz: 'FOTOS DEL AÑO 2026', directorios, archivos } }, res);
+        return res;
+    };
+    const nombres = sueltas.map(f => f[2]).reverse();
+
+    let res = await cargarSueltas(nombres);
+    assert.strictEqual(res.body.success, true, res.body.error);
+    assert.match(res.body.message, /Falta la Fotografía del Año de jurado y público/);
+    datos = await listar();
+    assert.deepStrictEqual(datos[0].items.map(i => [i.orden, i.id_foto]), [[3, 201], [4, 202], [5, 203], [6, 204], [7, 205], [8, 206]]);
+    console.log('OK  POST acepta fotos sueltas y las ubica por categoría y sección');
+
+    const general = { archivos: [sueltas[1][2]] };
+    res = await cargarSueltas(nombres, { eleccion_jurado: general, eleccion_publico: general });
+    assert.strictEqual(res.body.success, true, res.body.error);
+    datos = await listar();
+    assert.deepStrictEqual(datos[0].items.map(i => i.orden), [1, 2, 3, 4, 5, 6, 7, 8]);
+    assert.deepStrictEqual(datos[0].items.slice(0, 2).map(i => i.id_foto), [202, 202]);
+    console.log('OK  POST fotos sueltas con carpetas de elección de jurado y público');
+
+    res = await cargarSueltas(nombres.slice(1));
+    assert.match(res.body.error, /Faltan fotografías para/);
+    assert.strictEqual((await listar())[0].items.length, 8);
+    console.log('OK  POST fotos sueltas incompletas no modifica lo cargado');
 
     // Sin datos
     tablas.foto_del_anio = [];
