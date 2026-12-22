@@ -797,26 +797,12 @@ router.post('/disable_user', authMiddleware, writeProtection, async (req, res) =
   }
 });
 
-// GET /foto-del-anio - Endpoint público para listar fotos del año de la última temporada
+// GET /foto-del-anio - Endpoint público para listar las fotos del año de todas las temporadas
+// Devuelve un arreglo [{ temporada, items, url_grabacion }] ordenado de la más reciente a la más antigua.
 router.get('/foto-del-anio', async (req, res) => {
   try {
-    // Obtener la última temporada (el valor máximo de temporada)
-    const maxTemporadaResult = await global.knex('foto_del_anio')
-      .max('temporada as max_temporada')
-      .first();
-
-    const maxTemporada = maxTemporadaResult?.max_temporada;
-
-    if (!maxTemporada) {
-      return res.json({
-        items: [],
-        temporada: null
-      });
-    }
-
-    // Obtener los registros de la última temporada ordenados por orden
-    const items = await global.knex('foto_del_anio')
-      .where('temporada', maxTemporada)
+    const fotos = await global.knex('foto_del_anio')
+      .orderBy('temporada', 'desc')
       .orderBy('orden', 'asc')
       .select([
         'id',
@@ -830,7 +816,7 @@ router.get('/foto-del-anio', async (req, res) => {
       ]);
 
     // Obtener IDs de fotos únicos
-    const fotoIds = [...new Set(items.map(f => f.id_foto))];
+    const fotoIds = [...new Set(fotos.map(f => f.id_foto))];
 
     // Obtener todas las miniaturas de las fotos en una sola consulta
     const thumbnails = await global.knex('thumbnail')
@@ -846,23 +832,20 @@ router.get('/foto-del-anio', async (req, res) => {
       thumbnailsMap[thumb.image_id].push(thumb);
     });
 
-    // Agregar miniaturas a cada foto
-    const itemsConThumbnails = items.map(foto => ({
-      ...foto,
-      thumbnails: thumbnailsMap[foto.id_foto] || []
-    }));
-
-    // Obtener URL de grabación desde contests_records si existe
-    const contestRecord = await global.knex('contests_records')
+    // Obtener URLs de grabación desde contests_records si existen
+    const temporadas = [...new Set(fotos.map(f => f.temporada))];
+    const contestRecords = await global.knex('contests_records')
       .where('type', 'FOTO_DEL_ANIO')
-      .andWhere('temporada', maxTemporada)
-      .first();
+      .whereIn('temporada', temporadas)
+      .select('temporada', 'url');
 
-    res.json({
-      items: itemsConThumbnails,
-      temporada: maxTemporada,
-      url_grabacion: contestRecord?.url || null
-    });
+    res.json(temporadas.map(temporada => ({
+      temporada,
+      items: fotos
+        .filter(f => f.temporada === temporada)
+        .map(f => ({ ...f, thumbnails: thumbnailsMap[f.id_foto] || [] })),
+      url_grabacion: contestRecords.find(r => r.temporada === temporada)?.url || null
+    })));
   } catch (error) {
     console.error('Error en GET /foto-del-anio:', error);
     return res.status(500).json({ message: 'Error interno' });

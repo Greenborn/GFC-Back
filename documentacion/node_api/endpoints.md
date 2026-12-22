@@ -2261,63 +2261,94 @@ Obtiene todas las fotos del año registradas para una temporada específica, ord
 ### 12.3 Obtener Todas las Fotos del Año
 **GET** `/foto-del-anio`
 
-Obtiene todas las fotos del año registradas en el sistema, agrupadas por temporada y ordenadas por temporada descendente y orden ascendente.
+Obtiene las fotos del año de todas las temporadas cargadas. Lo responde el router `routes/contestresult.js`, que se monta antes que `routes/foto_del_anio.js`.
 
 #### Autenticación y Permisos  
 - **Requerida**: No (endpoint público)
 - **Roles permitidos**: Todos (público)
 
 #### Respuesta Exitosa (200)
+
+Arreglo con un elemento por temporada, de la más reciente a la más antigua. No usa el envoltorio `success`/`data`.
+
 ```json
-{
-  "success": true,
-  "data": {
-    "2025": [
+[
+  {
+    "temporada": 2026,
+    "items": [
       {
-        "id": 3,
-        "id_foto": 2001,
-        "puesto": "1er Lugar",
+        "id": 9,
+        "id_foto": 12030,
+        "puesto": "Fotografía del Año - Elección Jurado",
         "orden": 1,
-        "temporada": 2025,
-        "nombre_obra": "Bosque Encantado",
-        "nombre_autor": "Ana Martínez",
-        "url_imagen": "https://example.com/bosque-encantado.jpg"
+        "temporada": 2026,
+        "nombre_obra": "Título de la obra",
+        "nombre_autor": "Apellido Nombre",
+        "url_imagen": "https://example.com/12030.jpg",
+        "thumbnails": []
+      },
+      {
+        "id": 10,
+        "id_foto": 12030,
+        "puesto": "Fotografía del Año - Elección Público",
+        "orden": 2,
+        "temporada": 2026,
+        "nombre_obra": "Título de la obra",
+        "nombre_autor": "Apellido Nombre",
+        "url_imagen": "https://example.com/12030.jpg",
+        "thumbnails": []
       }
     ],
-    "2024": [
+    "url_grabacion": null
+  },
+  {
+    "temporada": 2025,
+    "items": [
       {
         "id": 1,
-        "id_foto": 1001,
-        "puesto": "1er Lugar",
+        "id_foto": 11001,
+        "puesto": "Fotografía del Año - Elección Jurado",
         "orden": 1,
-        "temporada": 2024,
-        "nombre_obra": "Amanecer en los Andes", 
-        "nombre_autor": "Juan Pérez",
-        "url_imagen": "https://example.com/amanecer-andes.jpg"
+        "temporada": 2025,
+        "nombre_obra": "Título de la obra",
+        "nombre_autor": "Apellido Nombre",
+        "url_imagen": "https://example.com/11001.jpg",
+        "thumbnails": []
       },
       {
         "id": 2,
-        "id_foto": 1002,
-        "puesto": "2do Lugar",
+        "id_foto": 11002,
+        "puesto": "Fotografía del Año - Elección Público",
         "orden": 2,
-        "temporada": 2024,
-        "nombre_obra": "Reflejos del Lago",
-        "nombre_autor": "María González",
-        "url_imagen": "https://example.com/reflejos-lago.jpg"
+        "temporada": 2025,
+        "nombre_obra": "Título de la obra",
+        "nombre_autor": "Apellido Nombre",
+        "url_imagen": "https://example.com/11002.jpg",
+        "thumbnails": []
       }
-    ]
-  },
-  "total_temporadas": 2,
-  "total_fotos": 3
-}
+    ],
+    "url_grabacion": "https://example.com/grabacion-2025"
+  }
+]
 ```
 
-#### Características del Endpoint
-- **Autenticación**: No requerida (público)
-- **Permisos**: Público
-- **Agrupamiento**: Por temporada (año)
-- **Ordenamiento**: Temporada DESC, orden ASC dentro de cada grupo
-- **Estadísticas**: Incluye totales de temporadas y fotos
+(El ejemplo muestra solo los dos primeros puestos de cada temporada.)
+
+- **temporada** (number): año de la temporada.
+- **items** (array): registros de `foto_del_anio` de esa temporada, ordenados por `orden`, cada uno con sus miniaturas en `thumbnails`.
+- **url_grabacion** (string | null): URL del registro `contests_records` de tipo `FOTO_DEL_ANIO` de esa temporada.
+
+Una misma fotografía puede ocupar más de un puesto (en 2026, elección del jurado y del público). En ese caso se devuelve un registro por puesto, con igual `id_foto` y distinto `puesto`/`orden`.
+
+#### Respuesta sin datos (200)
+```json
+[]
+```
+
+#### Respuesta de Error (500)
+```json
+{ "message": "Error interno" }
+```
 
 ---
 
