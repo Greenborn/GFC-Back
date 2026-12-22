@@ -44,6 +44,11 @@ function crearKnex(tablas) {
             orderBy(col, dir = 'asc') { ordenes.push([col, dir]); return q; },
             select() { return q; },
             first() { return Promise.resolve(resolver()[0]); },
+            update(cambios) {
+                const afectadas = new Set(filas());
+                tablas[tabla].forEach(f => { if (afectadas.has(f)) Object.assign(f, cambios); });
+                return Promise.resolve(afectadas.size);
+            },
             del() {
                 const borrar = new Set(filas());
                 tablas[tabla] = tablas[tabla].filter(f => !borrar.has(f));
@@ -216,6 +221,33 @@ async function main() {
     assert.match(res.body.error, /Faltan fotografías para/);
     assert.strictEqual((await listar())[0].items.length, 8);
     console.log('OK  POST fotos sueltas incompletas no modifica lo cargado');
+
+    // Edición: orden, elecciones y video
+    const editar = async (temporada, body) => {
+        const r = crearRes();
+        await controller.editarTemporada({ user: { id: 1, username: 'admin' }, params: { temporada }, body }, r);
+        return r;
+    };
+    const previas = (await listar()).filter(t => t.temporada < 2026);
+    const actuales = (await listar())[0].items;
+    const items = actuales.map(f => ({ id: f.id, eleccion_jurado: true, eleccion_publico: true })).reverse();
+
+    let edicion = await editar('2026', { items, url_grabacion: 'https://drive.google.com/file/d/abc/view' });
+    assert.strictEqual(edicion.statusCode, 200, edicion.body.message);
+    assert.deepStrictEqual(edicion.body.data.items.map(i => i.id), items.map(i => i.id));
+    assert.ok(edicion.body.data.items.every(i => i.puesto.endsWith(' - Elección Jurado y Elección Público')));
+    assert.strictEqual(edicion.body.data.url_grabacion, 'https://drive.google.com/file/d/abc/view');
+    assert.deepStrictEqual((await listar()).filter(t => t.temporada < 2026), previas);
+
+    edicion = await editar('2026', { items: items.map(i => ({ ...i, eleccion_publico: false })), url_grabacion: '' });
+    assert.ok(edicion.body.data.items.every(i => i.puesto.endsWith(' - Elección Jurado')));
+    assert.strictEqual(edicion.body.data.url_grabacion, null);
+    console.log('OK  PUT guarda orden, elecciones y video');
+
+    assert.strictEqual((await editar('2025', { items: [] })).statusCode, 400);
+    assert.strictEqual((await editar('2026', { items: items.slice(1) })).statusCode, 400);
+    assert.deepStrictEqual((await listar()).filter(t => t.temporada < 2026), previas);
+    console.log('OK  PUT rechaza temporadas cerradas y listas incompletas');
 
     // Sin datos
     tablas.foto_del_anio = [];

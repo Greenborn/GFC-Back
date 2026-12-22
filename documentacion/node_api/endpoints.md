@@ -2258,6 +2258,9 @@ Obtiene todas las fotos del año registradas para una temporada específica, ord
 - **Ordenamiento**: Por campo `orden` ascendente
 - **Filtrado**: Por temporada exacta
 
+### Editar una temporada (PUT `/foto-del-anio/:temporada`)
+Solo administradores y temporadas desde 2026. Body: `items` con todas las fotos de la temporada en el orden a mostrar (`{ id, eleccion_jurado, eleccion_publico }`) y `url_grabacion` opcional (vacía o `null` quita el video; ausente no lo modifica). Volver a cargar la carpeta de la temporada reemplaza estos cambios.
+
 ### Formatos de carga admitidos (POST `/foto-del-anio`)
 - **Con carpetas:** `eleccion_jurado`, `eleccion_publico`, `primera/{sub_seccion,color,monocromo}/eleccion_jurado` y lo mismo para `estimulo` (8 fotos).
 - **Fotos sueltas:** las 6 fotos de categoría en la raíz; la categoría y la sección se obtienen de la base de datos. Las carpetas `eleccion_jurado` y `eleccion_publico` son opcionales: si faltan, no se registran esos dos premios.

@@ -15,6 +15,16 @@ const PUESTOS = [
     ? { ...p, ruta: `directorios.${p.categoria}.subdirectorios.${p.seccion}.subdirectorios.eleccion_jurado.archivos[0]` }
     : p);
 
+// Las temporadas anteriores a esta quedaron cerradas y no se pueden editar.
+const PRIMERA_TEMPORADA_EDITABLE = 2026;
+
+/** Rearma el texto del puesto según las distinciones marcadas, conservando categoría y sección. */
+function armarPuesto(puesto, jurado, publico) {
+    const base = puesto.replace(/ - Elección (Jurado|Público)( y Elección Público)?$/, '');
+    const elecciones = [jurado && 'Elección Jurado', publico && 'Elección Público'].filter(Boolean);
+    return elecciones.length ? `${base} - ${elecciones.join(' y ')}` : base;
+}
+
 const sinExtension = nombre => nombre.replace(/\.[^.]+$/, '');
 
 /**
@@ -243,7 +253,7 @@ class FotoDelAnioController {
             return res.json({
                 success: true,
                 message: `Se registraron exitosamente ${resultado.cantidad} fotos del año para la temporada ${resultado.temporada}`
-                    + (sinEleccionGeneral ? '. Falta la Fotografía del Año de jurado y público: agregá las carpetas eleccion_jurado y eleccion_publico y volvé a cargar.' : ''),
+                    + (sinEleccionGeneral ? '. Falta la Fotografía del Año de jurado y público: marcala con el botón Editar en la sección de fotos del año.' : ''),
                 data: {
                     temporada: resultado.temporada,
                     cantidad_fotos: resultado.cantidad
@@ -257,6 +267,83 @@ class FotoDelAnioController {
                 message: 'Error al registrar fotos del año',
                 error: error.message
             });
+        }
+    }
+
+    /**
+     * Edita una temporada: orden de visualización, elecciones de jurado y público y video.
+     */
+    async editarTemporada(req, res) {
+        const temporada = Number(req.params.temporada);
+        const { items, url_grabacion } = req.body;
+        const rechazar = (message, status = 400) => res.status(status).json({ success: false, message });
+
+        if (!Number.isInteger(temporada) || temporada < PRIMERA_TEMPORADA_EDITABLE) {
+            return rechazar(`Solo se pueden editar temporadas desde ${PRIMERA_TEMPORADA_EDITABLE}`);
+        }
+        const url = typeof url_grabacion === 'string' ? url_grabacion.trim() : '';
+        if (url && !/^https?:\/\/\S+$/i.test(url)) {
+            return rechazar('La URL del video no es válida');
+        }
+
+        try {
+            const actuales = await global.knex('foto_del_anio').where('temporada', temporada).select('*');
+            if (!actuales.length) {
+                return rechazar('No hay fotografías cargadas para esa temporada', 404);
+            }
+
+            const porId = new Map(actuales.map(f => [f.id, f]));
+            const completos = Array.isArray(items)
+                && items.length === actuales.length
+                && new Set(items.map(i => i?.id)).size === items.length
+                && items.every(i => porId.has(i?.id)
+                    && typeof i.eleccion_jurado === 'boolean'
+                    && typeof i.eleccion_publico === 'boolean');
+            if (!completos) {
+                return rechazar('La lista de fotografías no coincide con la cargada. Recargá la página y volvé a intentarlo.');
+            }
+
+            await global.knex.transaction(async (trx) => {
+                for (const [indice, item] of items.entries()) {
+                    await trx('foto_del_anio').where({ id: item.id }).update({
+                        orden: indice + 1,
+                        puesto: armarPuesto(porId.get(item.id).puesto, item.eleccion_jurado, item.eleccion_publico)
+                    });
+                }
+
+                // url_grabacion ausente: el video no se toca; vacía o null: se quita
+                if (url_grabacion !== undefined) {
+                    const filtro = { type: 'FOTO_DEL_ANIO', temporada };
+                    const anterior = await trx('contests_records').where(filtro).first();
+                    if (!url) {
+                        await trx('contests_records').where(filtro).del();
+                    } else if (anterior) {
+                        await trx('contests_records').where(filtro).update({ url });
+                    } else {
+                        // Mismo concurso de referencia que usa "Agregar Grabación"
+                        await trx('contests_records').insert({ ...filtro, url, contest_id: 51, object: 'Foto del Año' });
+                    }
+                }
+            });
+
+            await logAction(req, `Edición de fotos del año - Temporada ${temporada} - ${req.user.username}`, JSON.stringify({ items, url_grabacion }));
+
+            const fotos = await global.knex('foto_del_anio').where('temporada', temporada).select('*').orderBy('orden', 'asc');
+            const thumbnails = await global.knex('thumbnail').whereIn('image_id', fotos.map(f => f.id_foto)).select('*');
+            const grabacion = await global.knex('contests_records').where({ type: 'FOTO_DEL_ANIO', temporada }).first();
+
+            return res.json({
+                success: true,
+                message: 'Cambios guardados',
+                data: {
+                    temporada,
+                    items: fotos.map(f => ({ ...f, thumbnails: thumbnails.filter(t => t.image_id === f.id_foto) })),
+                    url_grabacion: grabacion?.url || null
+                }
+            });
+        } catch (error) {
+            console.error('Error al editar fotos del año:', error);
+            return rechazar('Error al guardar los cambios', 500);
         }
     }
 

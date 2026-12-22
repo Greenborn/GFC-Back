@@ -2,6 +2,7 @@ const express = require('express');
 const router = express.Router();
 const FotoDelAnioController = require('../controllers/foto_del_anio');
 const adminMiddleware = require('../middleware/adminMiddleware');
+const writeProtection = require('../middleware/writeProtection.js');
 
 /**
  * @route POST /api/foto-del-anio
@@ -58,5 +59,13 @@ router.get('/:temporada', FotoDelAnioController.obtenerFotosDelAnio);
  * @access Public
  */
 router.get('/', FotoDelAnioController.obtenerTodasLasFotosDelAnio);
+
+/**
+ * @route PUT /api/foto-del-anio/:temporada
+ * @desc Edita orden, elecciones de jurado/público y video de una temporada (desde 2026)
+ * @access Private (Solo administradores)
+ * @body { items: [{ id, eleccion_jurado, eleccion_publico }] (en el orden a mostrar), url_grabacion?: string|null }
+ */
+router.put('/:temporada', adminMiddleware, writeProtection, FotoDelAnioController.editarTemporada);
 
 module.exports = router;
